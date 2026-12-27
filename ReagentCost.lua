@@ -411,11 +411,10 @@ local descAt
 local function Description(form, down)
 	local d, c = form.Description, form.Cooldown
 	if not (d and c and d.GetPoint) then return end
-	if not descAt then
-		local p, r, rp, x, y = d:GetPoint(1)
-		if r ~= c then return end   -- not tied as here: left alone
-		descAt = { p, rp, x or 0, y or 0 }
-	end
+	-- without a cooldown the game ties it to something else: left alone
+	local p, r, rp, x, y = d:GetPoint(1)
+	if r ~= c then return end
+	descAt = descAt or { p, rp, x or 0, y or 0 }
 	d:ClearAllPoints()
 	d:SetPoint(descAt[1], c, descAt[2], descAt[3], descAt[4] - (down or 0))
 end
