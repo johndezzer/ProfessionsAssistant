@@ -622,6 +622,16 @@ local function Where(form)
 	-- the game has under them, and under Auctionator's button or line where one
 	-- is there
 	local extra = Extra(form)
+	-- an enchantment's item slot hangs below the frame it is in (user,
+	-- 2026-12-27: "Select Item to Enchant" under the table): the lowest of
+	-- what shows in it
+	if extra then
+		local bottom = extra:GetBottom()
+		for _, c in ipairs({ extra:GetChildren() }) do
+			local b = c:IsVisible() and c:GetBottom()
+			if b and bottom and b < bottom then extra, bottom = c, b end
+		end
+	end
 	local last = extra or lowest
 	local top = -UNDER - (extra and 0 or last and FOOT_H - OVER or 65)
 	local craft = AuctionatorCraftingInfoProfessionsFrame
