@@ -471,6 +471,48 @@ end
 -- place to name (it comes with the profession), only a line of text.
 local SMALLEST = 0.8   -- of the texts' size; what is wider still is cut short
 local where, whereCell, hideWhere, whereLines
+-- A recipe to buy on the auction house (user, 2026-12-27: "a small button to
+-- buy the recipe on the auction"): its item looked for there, with
+-- Auctionator's search when it is in, else the auction house's own. With the
+-- auction house closed, looked for when it opens. The buying is yours.
+local AH_W = 18
+local pendingAH
+local function SearchAH(name)
+	local A = Api()
+	if A and A.MultiSearchExact and pcall(A.MultiSearchExact, CALLER, { name }) then return true end
+	local bar = AuctionHouseFrame and AuctionHouseFrame.SearchBar
+	if bar and bar.SearchBox then
+		bar.SearchBox:SetText(name)
+		if bar.StartSearch then pcall(bar.StartSearch, bar) end
+		return true
+	end
+end
+local function LookOnAH(itemID)
+	if not (itemID and Item and Item.CreateFromItemID) then return end
+	local item = Item:CreateFromItemID(itemID)
+	item:ContinueOnItemLoad(function()
+		local name = item:GetItemName()
+		if not name then return end
+		if AuctionHouseFrame and AuctionHouseFrame:IsShown() then
+			SearchAH(name)
+		else
+			pendingAH = name
+			print("|cffffd100Professions Assistant:|r " .. L.AH_LATER:format(name))
+		end
+	end)
+end
+do
+	local ev = CreateFrame("Frame")
+	ev:RegisterEvent("AUCTION_HOUSE_SHOW")
+	ev:SetScript("OnEvent", function()
+		if not pendingAH then return end
+		local name = pendingAH
+		pendingAH = nil
+		-- a moment for the auction house (and Auctionator's tabs) to be set up
+		C_Timer.After(0.5, function() SearchAH(name) end)
+	end)
+end
+
 local function WhereBox(form)
 	where = CreateFrame("Frame", nil, form)
 	whereCell, hideWhere = Cells(where)
@@ -482,6 +524,21 @@ local function WhereBox(form)
 	local line = Rule(where)   -- between the reagents and this
 	line:SetPoint("TOPLEFT")
 	line:SetPoint("TOPRIGHT")
+	local ah = CreateFrame("Button", nil, where)
+	ah:SetSize(AH_W - 4, AH_W - 4)
+	ah:SetFrameLevel(where:GetFrameLevel() + 5)
+	ah:SetNormalTexture("Interface\\Minimap\\Tracking\\Auctioneer")
+	ah:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	ah:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine(L.AH_BUY, 1, 0.82, 0)
+		GameTooltip:AddLine(L.AH_BUY_HOW, 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	ah:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	ah:SetScript("OnClick", function(self) LookOnAH(self.item) end)
+	ah:Hide()
+	where.ah = ah
 	where.line = line
 	for i = 1, PLACES do
 		local row = CreateFrame("Button", nil, where)
@@ -546,6 +603,13 @@ local function Where(form)
 	if not where then WhereBox(form) end
 	hideWhere()
 	whereLines.Clear()
+	-- a recipe still to learn that comes as an item: the button to look for
+	-- it, at the right of the table's head
+	local buy = recipe.teach and not info.learned and recipe.teach or nil
+	where.ah.item = buy
+	where.ah:SetShown(buy ~= nil)
+	where.ah:ClearAllPoints()
+	where.ah:SetPoint("RIGHT", where, "TOPRIGHT", -3, -UNDER - PLACE_H / 2)
 
 	-- the first column's name says who they are, when they all are the same
 	local kinds, same, drops, placed = L.FROM_KINDS, true, true, false
@@ -569,7 +633,7 @@ local function Where(form)
 		texts = {}
 		local cell = whereCell(1, 1, SMALL, table.concat(words, ", "))
 		cell:SetJustifyH("LEFT")
-		cell:SetWidth(RIGHT)
+		cell:SetWidth(RIGHT - (buy and AH_W or 0))
 		cell:SetPoint("LEFT", where, "TOPLEFT", 0, -UNDER - PLACE_H / 2)
 	end
 	-- a column with nothing in it is left out (user, 2026-12-26); the names stay
@@ -603,7 +667,7 @@ local function Where(form)
 		first:SetTextScale(0.5)
 		if first:GetStringWidth() < plain[1][1] * 0.8 then plain = nil end
 	end
-	local room, scale = RIGHT - 2 * #cols * PAD, 1
+	local room, scale = RIGHT - 2 * #cols * PAD - (buy and AH_W or 0), 1
 	local wide, all = Widths(cells, scale, plain)
 	while all > room and scale > SMALLEST do
 		scale = math.max(SMALLEST, scale - 0.02)
