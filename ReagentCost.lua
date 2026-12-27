@@ -402,6 +402,28 @@ local function Word(key, english)
 	return apply and apply(key) or english
 end
 
+-- A recipe with a cooldown (user, 2026-12-27: Mooncloth): the game's line
+-- "Cooldown remaining" stands under what it requires, where the prices go,
+-- and the description is tied under that line (TOPLEFT to its BOTTOMLEFT,
+-- 0, -9). Then the prices go under the cooldown, and the description down
+-- by their height; back as it was without them.
+local descAt
+local function Description(form, down)
+	local d, c = form.Description, form.Cooldown
+	if not (d and c and d.GetPoint) then return end
+	if not descAt then
+		local p, r, rp, x, y = d:GetPoint(1)
+		if r ~= c then return end   -- not tied as here: left alone
+		descAt = { p, rp, x or 0, y or 0 }
+	end
+	d:ClearAllPoints()
+	d:SetPoint(descAt[1], c, descAt[2], descAt[3], descAt[4] - (down or 0))
+end
+local function CooldownShown(form)
+	local c = form.Cooldown
+	return c and c:IsShown() and (c:GetText() or "") ~= "" and c or nil
+end
+
 local madeCell, hideMade, madeBox, madeLines
 local function Made(form)
 	if not madeCell then
@@ -411,6 +433,7 @@ local function Made(form)
 	end
 	hideMade()
 	madeLines.Clear()
+	pcall(Description, form, 0)
 	local api = Api()
 	if not (api and form.transaction and form:GetRecipeInfo() and form.OutputText:IsShown()) then return end
 	local made = C_TradeSkillUI.GetRecipeOutputItemData(form.transaction:GetRecipeID(),
@@ -439,11 +462,14 @@ local function Made(form)
 		rows[#rows + 1] = { word, time, scan = true }
 	end
 	if #rows == 0 then return end
-	-- under what the recipe requires (an anvil), when it says so there
-	local above = form.RequiredTools:IsShown() and form.RequiredTools or form.OutputText
+	-- under what the recipe requires (an anvil), when it says so there; under
+	-- its cooldown, when it has one
+	local cooldown = CooldownShown(form)
+	local above = cooldown or (form.RequiredTools:IsShown() and form.RequiredTools) or form.OutputText
 	-- with borders the rows are a little higher, the texts in from the lines
 	local high, pad, gap = 14, 0, GAP
 	if BORDERS then high, pad, gap = 16, PAD, 2 * PAD end
+	if cooldown then pcall(Description, form, 4 + #rows * high) end
 	local two = pad + wide[1] + gap   -- where the prices start
 	local right = two + wide[2] + (wide[3] > 0 and GAP + wide[3] or 0)
 	for i, row in ipairs(rows) do
