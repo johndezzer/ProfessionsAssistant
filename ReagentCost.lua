@@ -1,5 +1,5 @@
 -- Professions Assistant: prices in the profession window (user, 2026-12-26).
--- Right of the reagents a table, no borders (they were too much, user), what
+-- Right of the reagents a table, its borders back for a try (BORDERS), what
 -- each adds to the cost of a craft: one's price and that of all it takes (how
 -- many, the game says beside its name: user, 2026-12-26), and at the foot the
 -- sum. Priced by Auctionator's To Craft rule, whose line it replaces. No price
@@ -245,11 +245,49 @@ local function Rule(frame)   -- a thin line across
 	return line
 end
 
-local costCell, hideCosts
+-- The tables' borders: too much once, back for a try (user, 2026-12-26);
+-- false: without them again. Lines made as they are needed, used again.
+local BORDERS = true
+local function Borders(frame)
+	local lines, used, grid = {}, 0, {}
+	local function Line()
+		used = used + 1
+		local line = lines[used]
+		if not line then
+			line = Rule(frame)
+			lines[used] = line
+		end
+		line:ClearAllPoints()
+		line:Show()
+		return line
+	end
+	function grid.Clear()
+		for _, line in ipairs(lines) do line:Hide() end
+		used = 0
+	end
+	function grid.Across(to, point, x1, x2, y)
+		if not BORDERS then return end
+		local line = Line()
+		PixelUtil.SetHeight(line, 1, 1)
+		line:SetPoint("LEFT", to, point, x1, y)
+		line:SetPoint("RIGHT", to, point, x2, y)
+	end
+	function grid.Down(x, top, bottom)
+		if not BORDERS then return end
+		local line = Line()
+		PixelUtil.SetWidth(line, 1, 1)
+		line:SetPoint("TOP", frame, "TOPLEFT", x, top)
+		line:SetPoint("BOTTOM", frame, "BOTTOMLEFT", x, bottom)
+	end
+	return grid
+end
+
+local costCell, hideCosts, costLines
 local function Box(form)
 	box = CreateFrame("Frame", nil, form)
 	box:Hide()
 	costCell, hideCosts = Cells(box)
+	costLines = Borders(box)
 	Shade(box):SetAllPoints()
 	local line = Rule(box)   -- over the sum
 	line:SetPoint("BOTTOMLEFT", 0, FOOT_H)
@@ -266,6 +304,7 @@ local function Table(form)
 	local OVER = OVER * size
 
 	hideCosts()
+	costLines.Clear()
 	local first, last = slots[1], slots[#slots]
 	local rows, known = {}, nil   -- no names over the columns (user, 2026-12-26)
 	for i, slot in ipairs(slots) do
@@ -311,12 +350,18 @@ local function Table(form)
 		row[2]:SetPoint("RIGHT", row.to, row.point, RIGHT - PAD, row.y)
 	end
 	for _, slot in ipairs(slots) do
-		slot.Name:SetWidth(math.min(NAME_W, left / size - NAME))
+		slot.Name:SetWidth(math.min(NAME_W, left / size - NAME - (BORDERS and 3 or 0)))
 	end
 
 	box:ClearAllPoints()
 	box:SetPoint("TOPLEFT", first, "TOPLEFT", left, -OVER)
 	box:SetPoint("BOTTOMRIGHT", last, "BOTTOMLEFT", RIGHT, OVER - FOOT_H)
+	for _, slot in ipairs(slots) do costLines.Across(slot, "TOPLEFT", left, RIGHT, -OVER) end
+	costLines.Across(last, "BOTTOMLEFT", left, RIGHT, OVER - FOOT_H)
+	-- from the table's own left edge, not the reagents'
+	costLines.Down(0, 0, 0)
+	costLines.Down(RIGHT - PAD - wide[2] - BETWEEN / 2 - left, 0, FOOT_H)   -- not through the sum
+	costLines.Down(RIGHT - left, 0, 0)
 	box:Show()
 	summed = sum ~= nil
 end
@@ -357,10 +402,15 @@ local function Word(key, english)
 	return apply and apply(key) or english
 end
 
-local madeCell, hideMade
+local madeCell, hideMade, madeBox, madeLines
 local function Made(form)
-	if not madeCell then madeCell, hideMade = Cells(form) end
+	if not madeCell then
+		madeCell, hideMade = Cells(form)
+		madeBox = CreateFrame("Frame", nil, form)
+		madeLines = Borders(madeBox)
+	end
 	hideMade()
+	madeLines.Clear()
 	local api = Api()
 	if not (api and form.transaction and form:GetRecipeInfo() and form.OutputText:IsShown()) then return end
 	local made = C_TradeSkillUI.GetRecipeOutputItemData(form.transaction:GetRecipeID(),
@@ -388,18 +438,31 @@ local function Made(form)
 		wide[1] = math.max(wide[1], word:GetStringWidth())
 		rows[#rows + 1] = { word, time, scan = true }
 	end
+	if #rows == 0 then return end
 	-- under what the recipe requires (an anvil), when it says so there
 	local above = form.RequiredTools:IsShown() and form.RequiredTools or form.OutputText
+	-- with borders the rows are a little higher, the texts in from the lines
+	local high, pad, gap = 14, 0, GAP
+	if BORDERS then high, pad, gap = 16, PAD, 2 * PAD end
+	local two = pad + wide[1] + gap   -- where the prices start
+	local right = two + wide[2] + (wide[3] > 0 and GAP + wide[3] or 0)
 	for i, row in ipairs(rows) do
-		local y = -4 - (i - 1) * 14
-		row[1]:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, y)
+		local y = -4 - (i - 0.5) * high
+		row[1]:SetPoint("LEFT", above, "BOTTOMLEFT", pad, y)
 		if row.scan then
-			row[2]:SetPoint("TOPLEFT", above, "BOTTOMLEFT", wide[1] + GAP, y)
+			row[2]:SetPoint("LEFT", above, "BOTTOMLEFT", two, y)
+			right = math.max(right, two + row[2]:GetStringWidth())
 		else
-			row[2]:SetPoint("TOPRIGHT", above, "BOTTOMLEFT", wide[1] + GAP + wide[2], y)
+			row[2]:SetPoint("RIGHT", above, "BOTTOMLEFT", two + wide[2], y)
 		end
-		if row[3] then row[3]:SetPoint("TOPRIGHT", above, "BOTTOMLEFT", wide[1] + 2 * GAP + wide[2] + wide[3], y) end
+		if row[3] then row[3]:SetPoint("RIGHT", above, "BOTTOMLEFT", two + wide[2] + GAP + wide[3], y) end
 	end
+	right = right + pad
+	madeBox:ClearAllPoints()
+	madeBox:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -4)
+	madeBox:SetSize(right, #rows * high)
+	for r = 0, #rows do madeLines.Across(madeBox, "TOPLEFT", 0, right, -r * high) end
+	for _, x in ipairs({ 0, two - gap / 2, right }) do madeLines.Down(x, 0, 0) end
 end
 
 -- Where a recipe comes from, a known one too (user, 2026-12-26: "not to open
@@ -407,10 +470,11 @@ end
 -- one for prices, the nearest three. A click on one: a waypoint there. With no
 -- place to name (it comes with the profession), only a line of text.
 local SMALLEST = 0.8   -- of the texts' size; what is wider still is cut short
-local where, whereCell, hideWhere
+local where, whereCell, hideWhere, whereLines
 local function WhereBox(form)
 	where = CreateFrame("Frame", nil, form)
 	whereCell, hideWhere = Cells(where)
+	whereLines = Borders(where)
 	where.rows = {}
 	where.shade = Shade(where)
 	where.shade:SetPoint("TOPLEFT", 0, -UNDER)
@@ -418,6 +482,7 @@ local function WhereBox(form)
 	local line = Rule(where)   -- between the reagents and this
 	line:SetPoint("TOPLEFT")
 	line:SetPoint("TOPRIGHT")
+	where.line = line
 	for i = 1, PLACES do
 		local row = CreateFrame("Button", nil, where)
 		row:SetHeight(PLACE_H)
@@ -480,6 +545,7 @@ local function Where(form)
 	end
 	if not where then WhereBox(form) end
 	hideWhere()
+	whereLines.Clear()
 
 	-- the first column's name says who they are, when they all are the same
 	local kinds, same, drops, placed = L.FROM_KINDS, true, true, false
@@ -489,12 +555,11 @@ local function Where(form)
 		drops = drops and place.kind == "drop"
 	end
 	local texts = { { same and list[1].name and kinds[list[1].kind] or L.RCOL_FROM, drops and L.RCOL_CHANCE or L.RCOL_COST,
-		L.COL_ZONE, L.LIST_COL_WHERE, L.LIST_COL_DIST } }
+		L.COL_ZONE } }   -- no coordinates, no distance (user, 2026-12-26)
 	for i, place in ipairs(list) do
 		local kind = kinds[place.kind] or place.kind
 		texts[i + 1] = { not place.name and kind or same and place.name or kind .. ": " .. place.name, Asks(place, recipe),
-			place.zone or DASH, place.x and ("%.1f, %.1f"):format(place.x, place.y) or DASH,
-			place.yards and RA.Distance(place.yards) or place.continent and "|cff999999" .. place.continent .. "|r" or DASH }
+			place.zone or DASH }
 	end
 	if not placed then   -- all in one text, no table
 		local words = {}
@@ -509,7 +574,7 @@ local function Where(form)
 	end
 	-- a column with nothing in it is left out (user, 2026-12-26); the names stay
 	local cols, zone = {}, nil
-	for c = 1, 5 do
+	for c = 1, 3 do
 		local filled = c == 1
 		for r = 2, #texts do filled = filled or texts[r][c] ~= DASH end
 		if filled then
@@ -565,6 +630,7 @@ local function Where(form)
 	where:SetPoint("TOPLEFT", last or form.OutputIcon, "BOTTOMLEFT", 0, top)
 	where:SetSize(RIGHT, UNDER + math.max(1, #texts) * PLACE_H)
 	where.shade:SetShown(placed)
+	where.line:SetShown(not (BORDERS and placed))   -- the table's own upper border instead
 	for i, row in ipairs(where.rows) do
 		row.place = list[i]
 		row:SetShown(placed and list[i] ~= nil and list[i].name ~= nil)
@@ -573,6 +639,8 @@ local function Where(form)
 	end
 	where:Show()
 	if not placed then return end
+	for r = 0, #texts do whereLines.Across(where, "TOPLEFT", 0, RIGHT, -UNDER - r * PLACE_H) end
+	whereLines.Down(0, -UNDER, 0)
 	local x = 0
 	for c = 1, #cols do
 		for r = 1, #texts do
@@ -581,6 +649,7 @@ local function Where(form)
 			cell:SetPoint("LEFT", where, "TOPLEFT", x + PAD, -UNDER - (r - 0.5) * PLACE_H)
 		end
 		x = x + wide[c] + more + 2 * PAD
+		whereLines.Down(c < #cols and x or RIGHT, -UNDER, 0)
 	end
 end
 
@@ -670,7 +739,7 @@ local function Wide()
 end
 
 -- The list's tree (user, 2026-12-26): the recipes under a heading by the skill
--- they need, which stands before each, of the same the cheapest craft first,
+-- they need, the hardest first (user, 2026-12-27); of the same the cheapest craft,
 -- or the one that brings the most, as the list says;
 -- the headings by the cheapest craft under each. Unknown skills and costs
 -- last. What the game keeps apart stays apart and in its order: favourites,
@@ -691,8 +760,8 @@ local function SortNode(api, node)
 				if value and (RA.db.listPrice or "cost") ~= "cost" then value = -value end
 			end
 			local recipe = RA.RecipeDetails(data.recipeInfo.recipeID)
-			skill = recipe and recipe.skill or math.huge
-		elseif data.categoryInfo then
+			skill = recipe and recipe.skill and -recipe.skill or math.huge   -- the hardest first
+		elseif data.categoryInfo or data.flat then   -- flat: all of them under no heading (SkillFilter.lua)
 			local inside
 			cost, inside = SortNode(api, child)
 			value = cost

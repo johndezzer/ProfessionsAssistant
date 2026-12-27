@@ -108,10 +108,10 @@ or whether a craft makes gold or loses it.
   name of what you make: what a vendor pays for it, its auction price, and
   when Auctionator last scanned the whole auction house.
   In the list on the left, each recipe has the cost of one craft at its
-  right, the same sum. The Filter menu can show instead what is left when you
+  right, the same sum. Price in the Filter menu can show instead what is left when you
   sell what you made, to a vendor or on the auction house after its 5% cut:
   green a gain, red a loss. Under each heading they go by the skill they need,
-  the cheapest or most profitable first of the same skill, and the headings by
+  the highest first, the cheapest or most profitable first of the same skill, and the headings by
   the cheapest recipe in each. Unknown prices last.
 
 ### What still raises your skill
@@ -121,9 +121,11 @@ give skill, but not only the ones likely to.
 
 **How it's solved:** before each recipe stand the skill it needs and the
 game's skill-up arrow, all in the colour of its chance of a skill-up: orange is the best, green the worst, grey
-none. The window's own Filter menu gets Orange, Yellow and Green (in place of
+none. Color in the window's own Filter menu has Orange, Yellow and Green (in place of
 "Has skill up"): tick the ones you want to see. With none ticked, all are
-there.
+there. Skill does the same by the skill a recipe needs, in steps of 50, those
+above your rank too. Flat list shows them all by that skill, without the
+headings. Your favorites stay at the top whatever is filtered.
 
 ### What you will learn next
 
@@ -135,7 +137,7 @@ red, among the others and sorted as they are, up to the skill your rank
 allows; search finds those above it too. Red in the Filter menu shows only
 them. Click one: its reagents and prices as for any other. Under the reagents
 of every recipe, known or not, are the nearest three places to get it: from
-whom, at what price or chance, and how far. A click on a place: a waypoint
+whom, at what price or chance, and in which zone. A click on a place: a waypoint
 there.
 
 ### Getting there

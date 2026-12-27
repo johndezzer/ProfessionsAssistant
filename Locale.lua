@@ -150,11 +150,15 @@ local L = {
 	OPT_KEY_CLEAR = "Clear",
 	OPT_KEY_COMBAT = "Not in combat.",
 	BINDING_TOGGLE = "Open / close the window",
-	FILTER_ORANGE = "Orange", -- the profession window's Filter menu
+	FLAT_LIST = "Flat list",  -- the profession window's Filter menu: no headings
+	FILTER_COLOR = "Color",   -- a submenu of it
+	FILTER_ORANGE = "Orange",
 	FILTER_YELLOW = "Yellow",
 	FILTER_GREEN = "Green",
 	FILTER_RED = "Red",       -- not learned yet
-	LIST_PRICES = { cost = "Craft cost", vendor = "Vendor profit", auction = "Auction profit" },   -- in the same menu
+	FILTER_SKILL = "Skill",   -- its other submenus
+	FILTER_PRICE = "Price",
+	LIST_PRICES = { cost = "Craft cost", vendor = "Vendor profit", auction = "Auction profit" },
 	SORT_TIP = "Click: sort by this column (again: the other way round).",
 }
 
