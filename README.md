@@ -165,7 +165,8 @@ or whether a craft makes gold or loses it.
   dash: no price known, and the sum leaves it out. Five or more
   reagents stand in one column too, the table beside them. Under
   that sum: what a vendor pays for what you make and its lowest auction price (the
-  median too, with Auction House Assistant; a dash: not known yet), how many are on
+  median too, with Auction House Assistant; a dash: not known yet; nothing of the
+  auction for what binds when picked up), how many are on
   sale at each, with the profit of each (the auction house's 5% cut taken off): green a
   gain, red a loss. Over the reagents, at the right: when Auctionator last scanned
   the whole auction house.
@@ -226,7 +227,7 @@ next, what it takes and where to get it, you look up elsewhere.
 red, among the others and sorted as they are, up to the skill your rank
 allows; search finds those above it too. Unlearned under Color in the Filter menu shows only
 them. Click one: its reagents and prices as for any other. Under the reagents
-of every recipe, known or not, are the nearest three places to get it: from
+of a recipe you don't know yet are the nearest three places to get it: from
 whom, at what price or chance, and in which zone. A click on a place: a waypoint
 there.
 

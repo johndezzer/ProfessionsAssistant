@@ -231,9 +231,10 @@ local function Arrange(form, slots)
 		return
 	end
 
-	local list = RA.WhereFrom(info.recipeID, PLACES)
-	local places = list[1].zone and #list or 0
-	local function For(count) return (room - 2 * UNDER - (1 + count) * PLACE_H) / (n * pitch) end
+	local list = not info.learned and RA.WhereFrom(info.recipeID, PLACES)   -- a known one's are not shown (Where)
+	local places = list and list[1].zone and #list or 0
+	local under = list and 2 * UNDER + PLACE_H or 0
+	local function For(count) return (room - under - count * PLACE_H) / (n * pitch) end
 	size = math.min(1, math.max(For(places), n > ROWS and MANY or 1))
 	size = math.max(LEAST, math.min(size, For(math.min(places, 1))))
 	free = room - n * pitch * size
@@ -313,7 +314,9 @@ local function Prices(api, link)
 	local U = Auctionator.Utilities
 	local vendor = info[11]
 	if not (type(vendor) == "number" and vendor > 0) then vendor = nil end
-	if U and U.IsBound and U.IsBound(info) then return vendor end
+	-- bound when picked up, as the runed rods: never on the auction house. Said
+	-- as the last value (user, 2026-12-28: a dash there looked like a price missing)
+	if U and U.IsBound and U.IsBound(info) then return vendor, nil, nil, nil, nil, true end
 	local ours, ok, median, low, _, nLow, nMedian = AuctionHouseAssistant_Price ~= nil, nil, nil, nil, nil, nil, nil
 	if ours then ok, median, low, _, nLow, nMedian = pcall(AuctionHouseAssistant_Price, nil, link) end
 	if not ok then median, low, nLow, nMedian = nil, nil, nil, nil end
@@ -435,9 +438,9 @@ local function Made(form)
 	local recipe = form.transaction:GetRecipeID()
 	local made = C_TradeSkillUI.GetRecipeOutputItemData(recipe,
 		form.transaction:CreateCraftingReagentInfoTbl(), form.transaction:GetAllocationItemGUID())
-	local vendor, low, median, nLow, nMedian
+	local vendor, low, median, nLow, nMedian, bound
 	if made and made.hyperlink then
-		vendor, low, median, nLow, nMedian = Prices(api, made.hyperlink)
+		vendor, low, median, nLow, nMedian, bound = Prices(api, made.hyperlink)
 		-- its median, looked for before all others while the auction house is open
 		local id = tonumber(made.hyperlink:match("item:(%d+)"))
 		if id and AuctionHouseAssistant_Search then
@@ -464,7 +467,7 @@ local function Made(form)
 	local auction = Word("AUCTION", "Auction")
 	local function At(word, n) return n and word .. " \195\151" .. n or word end
 	if low then Row(auction, low, AH_CUT, At(L.LOWEST, nLow))
-	elseif LastScan() and Makes(recipe) then Row(auction, nil, AH_CUT) end
+	elseif LastScan() and Makes(recipe) and not bound then Row(auction, nil, AH_CUT) end
 	-- none known yet: a dash, the row stays, as in Craft (user, 2026-12-28);
 	-- Auctionator alone has no median
 	if median or low and AuctionHouseAssistant_Price then Row(auction, median, AH_CUT, At(L.MEDIAN, nMedian)) end
@@ -646,8 +649,8 @@ local function Costs(form)
 	costsFor = MadeKey()
 end
 
--- Where a recipe comes from, a known one too (user, 2026-12-26: "not to open
--- the other window for it"): under the reagents a line, then a table as the
+-- Where a recipe still to learn comes from, a known one's not (user,
+-- 2026-12-28: "they are known already"): under the reagents a line, then a table as the
 -- one for prices, the nearest three. A click on one: a waypoint there. With no
 -- place to name (it comes with the profession), only a line of text.
 local SMALLEST = 0.8   -- of the texts' size; what is wider still is cut short
@@ -786,7 +789,7 @@ local function Where(form)
 	local info = form:GetRecipeInfo()
 	local recipe = info and not ProfessionsUtil.IsCraftingMinimized()
 		and Professions.InLocalCraftingMode() and (RA.RecipeDetails(info.recipeID) or {})
-	if not recipe then return end
+	if not recipe or info.learned then return end
 	local list = {}
 	for i, place in ipairs(RA.WhereFrom(info.recipeID, PLACES)) do   -- as many as there is room for
 		if i > 1 and free and 2 * UNDER + (1 + i) * PLACE_H > free then break end
@@ -799,7 +802,7 @@ local function Where(form)
 	whereLines.Clear()
 	-- a recipe still to learn that comes as an item: the button to look for
 	-- it, at the right of the table's head
-	local buy = recipe.teach and not info.learned and recipe.teach or nil
+	local buy = recipe.teach or nil
 	where.ah.item = buy
 	where.ah:SetShown(buy ~= nil)
 	where.ah:ClearAllPoints()
@@ -983,9 +986,9 @@ local function Sale(api, info, what)
 	local slots, item = Takes(best.recipeID), Makes(best.recipeID)
 	local link = item and Link(item)   -- none: an enchantment
 	if not link then return end
-	local vendor, auction = Prices(api, link)
+	local vendor, auction, _, _, _, bound = Prices(api, link)
 	local one = what == "vendor" and vendor or what == "auction" and auction and auction * AH_CUT
-	return one and one * slots.made or nil
+	return one and one * slots.made or nil, bound
 end
 local function Value(api, info)
 	local cost, unknown = CraftCost(api, info)
@@ -1026,9 +1029,11 @@ function ns.NetCost(info, recipe)
 	if not cost or recipe and not lesson then return end
 	local what = RA.db.listPrice == "auction" and "auction" or "vendor"
 	local dear = RA.db.listPrice == "vendor" or RA.db.listPrice == "auction"
+	local sale, bound = Sale(api, info, what)
 	return { value = value, by = not value and 1e12 + cost or dear and -value or value,
-		cost = cost, sale = Sale(api, info, what), what = what, lesson = lesson,
-		sells = Makes((Professions.GetHighestLearnedRecipe(info) or info).recipeID) ~= nil }
+		cost = cost, sale = sale, what = what, lesson = lesson,
+		sells = not (bound and what == "auction")
+			and Makes((Professions.GetHighestLearnedRecipe(info) or info).recipeID) ~= nil }
 end
 
 -- The same as the table of the item tooltips, in the words our tables have
