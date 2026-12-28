@@ -487,22 +487,58 @@ end
 -- Where an item comes from, the best first:
 -- { kind = "vendor"|"gather"|"drop"|"quest", name, place = { map, x, y, yards },
 --   endless, count, levels, rate, limited }
+-- Points all over a zone, { x, y, its place in the world }, by the shape the
+-- zone has on its continent's map; kept, a zone's shape stays. Empty where the
+-- game doesn't tell (a city).
+local COLS_IN, ROWS_IN = 18, 12
+local shapes = {}
+local function Shape(map)
+	local pts = shapes[map]
+	if pts then return pts end
+	pts = {}
+	shapes[map] = pts
+	local land, info = map, C_Map.GetMapInfo(map)
+	local CONTINENT = Enum and Enum.UIMapType and Enum.UIMapType.Continent or 2
+	while info and info.mapType > CONTINENT do
+		land = info.parentMapID
+		info = land and land > 0 and C_Map.GetMapInfo(land) or nil
+	end
+	if not (info and info.mapType == CONTINENT and C_Map.GetMapInfoAtPosition and C_Map.GetMapPosFromWorldPos
+		and CreateVector2D) then return pts end
+	for i = 1, COLS_IN do
+		for k = 1, ROWS_IN do
+			local x, y = (i - 0.5) / COLS_IN * 100, (k - 0.5) / ROWS_IN * 100
+			local inst, a, b = World(map, x, y)
+			if inst then
+				local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, inst, CreateVector2D(a, b), land)
+				if ok and pos then
+					local lx, ly = pos.x, pos.y
+					if pos.GetXY then lx, ly = pos:GetXY() end
+					local ok2, at = pcall(C_Map.GetMapInfoAtPosition, land, lx, ly)
+					if ok2 and at and at.mapID == map then pts[#pts + 1] = { x, y, a, b } end
+				end
+			end
+		end
+	end
+	return pts
+end
+
 -- The point of a zone nearest to you, as a place { map, x, y, yards }: in
--- it, 0 yards; its waters are not known, its edges are.
+-- it, 0 yards; its waters are not known, its shape is. You are in it only when
+-- the game says so: the maps' rectangles lie over one another, and Undercity is
+-- in that of the Western Plaguelands (user, 2026-12-28).
 local function ZonePlace(map, pInst, pa, pb)
-	local i0, a0, b0 = World(map, 0, 0)
-	local i1, a1, b1 = World(map, 100, 100)
-	local ix, ax, bx = World(map, 100, 0)
-	if not (i0 and i1 and ix) then return { map, 50, 50, nil } end
-	if not pInst or i0 ~= pInst then return { map, 50, 50, nil } end
-	local function clamp(v, lo, hi) if lo > hi then lo, hi = hi, lo end return math.max(lo, math.min(hi, v)) end
-	local ca, cb = clamp(pa, a0, a1), clamp(pb, b0, b1)
-	local yards = math.sqrt((ca - pa) ^ 2 + (cb - pb) ^ 2)
-	-- which world axis runs along the map's x
-	local xOnA = math.abs(ax - a0) > math.abs(bx - b0)
-	local fx = xOnA and (a1 ~= a0 and (ca - a0) / (a1 - a0)) or (b1 ~= b0 and (cb - b0) / (b1 - b0)) or 0.5
-	local fy = xOnA and (b1 ~= b0 and (cb - b0) / (b1 - b0)) or (a1 ~= a0 and (ca - a0) / (a1 - a0)) or 0.5
-	return { map, fx * 100, fy * 100, yards }
+	local inst = World(map, 50, 50)
+	if not pInst or inst ~= pInst then return { map, 50, 50, nil } end
+	if map == RA.PlayerZone() or map == C_Map.GetBestMapForUnit("player") then return { map, 50, 50, 0 } end
+	local best, near
+	for _, p in ipairs(Shape(map)) do
+		local d = (p[3] - pa) ^ 2 + (p[4] - pb) ^ 2
+		if not best or d < best then best, near = d, p end
+	end
+	if near then return { map, near[1], near[2], math.max(1, math.sqrt(best)) } end
+	local _, a, b = World(map, 50, 50)
+	return { map, 50, 50, math.max(1, math.sqrt((a - pa) ^ 2 + (b - pb) ^ 2)) }
 end
 
 -- How often a node gives it, in % (user, 2026-12-28: a gem from a vein), from
@@ -1037,7 +1073,8 @@ local function Widen(tip, need, inset)
 	if Under(full) then tip:SetWidth(full) end
 end
 
--- numbers at their column's right edge (user, 2026-12-28)
+-- numbers at their column's right edge (user, 2026-12-28); a column's name may
+-- end in its block's number ("skill2")
 local RIGHT = { rate = true, price = true, recipes = true, levels = true, range = true, dist = true,
 	skill = true, craft = true, vendor = true, total = true, recipe = true }
 -- Place, from line `first`: each column as wide as what is in it, no more,
@@ -1063,7 +1100,7 @@ local function Place(tip, t, first, offset, wide)
 			-- (user, 2026-12-13), or at its right (RIGHT)
 			-- a little over its text, in the room before the line: never cut
 			fs:SetWidth(widths[ci] + PADX - 1)
-			if RIGHT[t.heads[ci][1]] then
+			if RIGHT[t.heads[ci][1]:match("^%a+")] then
 				fs:SetJustifyH("RIGHT")
 				fs:SetPoint("RIGHT", anchor, "LEFT", x[ci] + widths[ci], 0)
 			else
@@ -1945,12 +1982,14 @@ local function SameColumns(tip, ts)
 		for _, t in ipairs(ts) do t.widths[ci] = most end
 		total = total + most + (ci < n and GAP or 0)
 	end
+	for _, t in ipairs(ts) do t.need = total + PADX * 2 end
 	return total + PADX * 2
 end
 
 -- One table or more, one under another, each under a thin gap, all as
 -- wide as the widest (a mob's: its profession drops, then the rest). A table's
 -- own lines over it: above, { { text, r, g, b }, ... }, the first a heading.
+-- own: its columns are lined up only with those of the others marked so.
 function R.DrawLoot(tip, ...)
 	local ts = { ... }
 	do
@@ -1982,15 +2021,18 @@ function R.DrawLoot(tip, ...)
 		tip:AddLine("\194\160")
 		Thin(tip, tip:NumLines())
 		tip:Show()
-		local need = 0
-		if #ts > 1 then need = SameColumns(tip, ts)
-		else need = Measure(tip, ts[1]) end
+		local need, own, rest = 0, {}, {}
+		for _, t in ipairs(ts) do table.insert(t.own and own or rest, t) end
+		for _, g in ipairs({ own, rest }) do
+			if #g > 1 then need = math.max(need, SameColumns(tip, g))
+			elseif g[1] then need = math.max(need, Measure(tip, g[1])) end
+		end
 		local left = _G[tip:GetName() .. "TextLeft1"]
 		local inset = left and left:GetLeft() and tip:GetLeft() and (left:GetLeft() - tip:GetLeft()) or 10
 		Widen(tip, need, inset)
 		tip.raStale = false
 		Opaque(tip)
-		for k, t in ipairs(ts) do Place(tip, t, firsts[k], PADX) end
+		for k, t in ipairs(ts) do Place(tip, t, firsts[k], PADX, need) end
 	end
 end
 R.LootTable = LootTable

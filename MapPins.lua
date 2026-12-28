@@ -7,7 +7,6 @@ local Pins = {}
 ns.Pins = Pins
 
 local TEMPLATE = "RecipeAssistantPinTemplate"
-local TIP_MAX = 14
 
 -- What is shown, chosen in the button's menu (user, 2026-12-28): RA.db.mapProfs
 -- = { [prof] = on }, only those changed: yours are on, the others off;
@@ -102,62 +101,94 @@ local function BySkill(recipes)
 end
 
 -- Its recipes as the tables of the item tooltips: green to learn now, red not
--- yet; what they cost at a vendor's or a trainer's, their chance from a mob.
--- most: so many of them.
-local function RecipeTable(p, most)
-	local rows, third = {}, p.kind == "drops" and "rate" or p.kind ~= "quests" and "price" or nil
-	local any = false
-	for i, r in ipairs(BySkill(p.recipes)) do
-		if i > most then
-			rows[#rows + 1] = { name = L.MORE:format(#p.recipes - most), skill = "", rate = "", price = "" }
-			break
-		end
+-- yet; what they cost at a vendor's or a trainer's, their chance from a mob. All
+-- of them, none left out (user, 2026-12-28): too many for the screen's height go
+-- on beside the first ones, in so many blocks of columns.
+local function RecipeTable(p, blocks)
+	local third = p.kind == "drops" and "rate" or p.kind ~= "quests" and "price" or nil
+	local list, rows, any = BySkill(p.recipes), {}, false
+	local high = math.ceil(#list / blocks)
+	for i, r in ipairs(list) do
+		local at, block = (i - 1) % high + 1, math.floor((i - 1) / high) + 1
+		local n = block > 1 and block or ""
 		local value = third == "rate" and (r.chance and ns.Reagents.Percent(r.chance) or "")
 			or third == "price" and Cost(r.recipe) or ""
 		any = any or value ~= ""
-		rows[#rows + 1] = { name = Tint(r.name, RA.STATUS_COLOR[r.status == "now" and "now" or "skill"]),
-			skill = ("%s %d"):format(RA.ProfessionName(r.prof), r.recipe.skill or 0), [third or "none"] = value }
+		local row = rows[at] or {}
+		rows[at] = row
+		row["name" .. n] = Tint(r.name, RA.STATUS_COLOR[r.status == "now" and "now" or "skill"])
+		row["skill" .. n] = ("%s %d"):format(RA.ProfessionName(r.prof), r.recipe.skill or 0)
+		if third then row[third .. n] = value end
 	end
-	local heads = { { "name", L.RCOL_RECIPE }, { "skill", L.RCOL_SKILL } }
-	if third and any then heads[3] = { third, third == "rate" and "%" or L.RCOL_COST } end
 	-- order: the columns of several under one pin, the same in each
-	return { heads = heads, rows = rows, order = { heads[1], heads[2],
-		{ third or "none", third == "rate" and "%" or L.RCOL_COST } } }
-end
-
--- Who it is and where, over its recipes: { text, r, g, b }
-local function Who(p)
-	local place = ("%s %.1f, %.1f"):format(p.area or RA.ZoneName(p.map) or "", p.x, p.y)
-	if p.kind == "quests" then
-		return { { (p.level and p.level > 0 and ("[%d] "):format(p.level) or "") .. (p.quest or "?"), 1, 0.82, 0 },
-			{ (p.name and p.name .. ", " or "") .. place, 0.8, 0.8, 0.8 } }
+	local heads, order = {}, {}
+	for block = 1, blocks do
+		local n = block > 1 and block or ""
+		local cols = { { "name" .. n, L.RCOL_RECIPE }, { "skill" .. n, L.RCOL_SKILL } }
+		if third then cols[3] = { third .. n, third == "rate" and "%" or L.RCOL_COST } end
+		for i, h in ipairs(cols) do
+			order[#order + 1] = h
+			if i < 3 or any then heads[#heads + 1] = h end
+			for _, row in ipairs(rows) do row[h[1]] = row[h[1]] or "" end
+		end
 	end
-	return { { p.name, 1, 0.82, 0 }, { place, 0.8, 0.8, 0.8 } }
+	return { heads = heads, rows = rows, order = order }
 end
 
--- Several places under one pin: one after another, each with its own recipes
--- (user, 2026-12-28), as many as the screen has room for: first fewer recipes
--- of each, then fewer places; a click opens the zone's map, where each has
--- its own pin.
-local LINE_H, LEAST = 18, 3
-local function Crowd(tip, points)
+local function Place(p) return p.area or RA.ZoneName(p.map) or "" end
+
+-- Who it is, over its tables: { text, r, g, b }. A quest: its name alone, who
+-- gives it is in a table of its own (GiverTable). No coordinates (user, 2026-12-28).
+local function Who(p)
+	if p.kind == "quests" then
+		local name = (p.level and p.level > 0 and ("[%d] "):format(p.level) or "") .. (p.quest or "?")
+		return { { L.RANK_QUEST_FROM:format(name), 1, 0.82, 0 } }
+	end
+	return { { p.name, 1, 0.82, 0 }, { Place(p), 0.8, 0.8, 0.8 } }
+end
+
+-- Who gives the quest and in which zone. own: its columns are not the recipes'.
+local function GiverTable(p)
+	local heads = { { "name", L.RCOL_WHO }, { "zone", L.COL_ZONE } }
+	return { own = true, heads = heads, order = heads, rows = { { name = p.name or "?", zone = Place(p) } } }
+end
+
+-- A point's tables, added to list: a quest's giver, then the recipes
+local function AddTables(list, p, blocks)
+	if p.kind == "quests" then list[#list + 1] = GiverTable(p) end
+	list[#list + 1] = RecipeTable(p, blocks)
+	return list
+end
+
+-- How many of the points the screen has room for, each with all its recipes, and
+-- in how many blocks of columns: first more blocks, then fewer places.
+local LINE_H, BLOCKS = 20, 3
+local function Fit(points)
 	local room = math.floor((UIParent:GetHeight() or 768) / LINE_H) - 3
-	local function Lines(n, most)
+	local function Lines(n, blocks)
 		local sum = 0
 		for i = 1, n do
-			local r = #points[i].recipes
-			sum = sum + 4 + math.min(r, most) + (r > most and 1 or 0)   -- 4: who, where, the heads, the gap
+			-- 4: who, where, the heads, the gap; a quest's giver is a table: a line more
+			sum = sum + (points[i].kind == "quests" and 5 or 4) + math.ceil(#points[i].recipes / blocks)
 		end
 		return sum
 	end
-	local n, most = #points, TIP_MAX
-	while most > LEAST and Lines(n, most) > room do most = most - 1 end
-	while n > 1 and Lines(n, most) > room do n = n - 1 end
+	local n, blocks = #points, 1
+	while blocks < BLOCKS and Lines(n, blocks) > room do blocks = blocks + 1 end
+	while n > 1 and Lines(n, blocks) > room do n = n - 1 end
+	return n, blocks
+end
+
+-- Several places under one pin: one after another, each with its own recipes
+-- (user, 2026-12-28), as many as the screen has room for; a click opens the
+-- zone's map, where each has its own pin.
+local function Crowd(tip, points)
+	local n, blocks = Fit(points)
 	local tables = {}
 	for i = 1, n do
-		local t = RecipeTable(points[i], most)
-		if i > 1 then t.above = Who(points[i]) end
-		tables[i] = t
+		local first = #tables + 1
+		AddTables(tables, points[i], blocks)
+		if i > 1 then tables[first].above = Who(points[i]) end
 	end
 	for _, l in ipairs(Who(points[1])) do tip:AddLine(l[1], l[2], l[3], l[4]) end
 	tip:Show()
@@ -174,20 +205,16 @@ function RecipeAssistantPinMixin:OnMouseEnter()
 	if #self.points > 1 then return Crowd(tip, self.points) end
 	local who = Who(p)
 	tip:AddLine(unpack(who[1]))
-	if p.kind == "quests" then
-		tip:AddLine(unpack(who[2]))
-		-- its description, as Quest Assistant's page has it
-		local ok, text = pcall(QuestKillXP_QuestDescription or function() end, p.id)
-		if ok and type(text) == "string" then tip:AddLine(text, 1, 1, 1, true) end
-	elseif p.kind == "drops" then
+	if p.kind == "drops" then
 		local levels = R.Levels(p.npc)
 		if levels and levels ~= "" then tip:AddLine(L.RCOL_LEVEL .. " " .. levels, 0.8, 0.8, 0.8) end
 		if p.zones[1] then tip:AddLine(L.MAP_ALSO:format(table.concat(p.zones, ", ")), 0.8, 0.8, 0.8, true) end
-	else
+	elseif who[2] then
 		tip:AddLine(unpack(who[2]))
 	end
 	tip:Show()
-	R.DrawLoot(tip, RecipeTable(p, TIP_MAX))
+	local _, blocks = Fit(self.points)
+	R.DrawLoot(tip, unpack(AddTables({}, p, blocks)))
 	-- where else in the zone it stands, while the mouse is on it
 	if p.kind == "drops" and ns.ReagentMap then
 		local dots = {}
@@ -525,14 +552,19 @@ end
 -- The order of the zones, by a click on a column's name (user, 2026-12-28); not
 -- kept, as the main window's: at first by level. Those without one (cities) last.
 local zoneSort = { key = "levels", desc = false }
+-- a click on a column's name: by it, down first or not; again the other way round
+local function SortBy(sort, key, down)
+	if sort.key == key then sort.desc = not sort.desc else sort.key, sort.desc = key, down or false end
+end
+-- two that differ; what there is none of last, either way
+local function Before(a, b, down)
+	if a == nil or b == nil then return b == nil end
+	if down then return a > b end
+	return a < b
+end
 local function SortLand(zones)
 	local key, desc = zoneSort.key, zoneSort.desc
 	local byLevel = key == "levels"
-	local function Before(a, b, down)
-		if a == nil or b == nil then return b == nil end
-		if down then return a > b end
-		return a < b
-	end
 	local function Value(z)
 		if byLevel then return desc and z.high or z.low end
 		return z[key]
@@ -588,8 +620,7 @@ local function BuildHeads()
 		hl:SetAllPoints()
 		hl:SetColorTexture(0.35, 0.75, 0.85, 0.10)
 		head:SetScript("OnClick", function()
-			if zoneSort.key == key then zoneSort.desc = not zoneSort.desc
-			else zoneSort.key, zoneSort.desc = key, key == "now" or key == "later" end
+			SortBy(zoneSort, key, key == "now" or key == "later")
 			for _, zones in pairs(heads.lands) do SortLand(zones) end
 			-- the rows are filled again, each with the zone now in its place
 			local menu = heads:GetParent()
@@ -725,7 +756,9 @@ local function ZoneRow(place, zones, lands)
 	end
 end
 
-local function Menu(_, root)
+-- The professions' ticks: in the button's menu, and in the list's under its
+-- column Profession; the same ones, so the list and the map show the same.
+local function ProfTicks(root)
 	local yours, others = RA.RecipeProfessions()
 	local have = RA.Skills()
 	local function Prof(prof)
@@ -750,6 +783,10 @@ local function Menu(_, root)
 	end
 	if yours[1] and others[1] then Dress(root:CreateTitle(L.MAP_OTHERS)) end
 	for _, prof in ipairs(others) do Prof(prof) end
+end
+
+local function Menu(_, root)
+	ProfTicks(root)
 	Dress(root:CreateDivider())
 	local show = Dress(root:CreateButton(L.MAP_SHOW))
 	local function Tick(kind)
@@ -874,9 +911,35 @@ local function BuildButton()
 	Shown()
 end
 
+-- A tab at the map's side, the look of Quest Assistant's beside it. UIParent's:
+-- a child of the world map taints it.
+local TAB_STEP = 46   -- tab to tab, as Quest Assistant's
+local function MapTab(name, icon, tip)
+	local tab = CreateFrame("CheckButton", name, UIParent)
+	tab:SetFrameStrata("FULLSCREEN_DIALOG")
+	tab:SetSize(32, 32)
+	local frame = tab:CreateTexture(nil, "BACKGROUND")
+	frame:SetTexture("Interface\\SpellBook\\SpellBook-SkillLineTab")
+	frame:SetSize(64, 64)
+	frame:SetPoint("TOPLEFT", -3, 11)
+	tab:SetNormalTexture(icon)
+	tab:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	tab:SetCheckedTexture("Interface\\Buttons\\CheckButtonHilight")
+	if tab.GetCheckedTexture and tab:GetCheckedTexture() then tab:GetCheckedTexture():SetBlendMode("ADD") end
+	tab:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(tip, 1, 1, 1)
+		GameTooltip:Show()
+	end)
+	tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	tab:Hide()
+	return tab
+end
+
 -- ------------------------------------------------------------ the list on the map
 -- Everyone the points stand for, by zone, each with the recipes, at the right
--- of a map that fills the screen (user, 2026-12-28). A button there opens it,
+-- of a map that fills the screen (user, 2026-12-28), or with the quest log at the
+-- map's side in its place, so that it hides no points. A button on the map opens it,
 -- the cross closes it; one zone open at a time. Pointing at a line lights its
 -- points on the map; a click on an NPC does what a click on the point does.
 do
@@ -884,13 +947,27 @@ do
 	local APART = 6   -- around the open zone
 	local BAND = { 0.060, 0.125, 0.160 }   -- under the heads, as in the tooltips
 	local list, opener, measure
+	local npcTab   -- the list's own tab at the map's side, under the coin (user, 2026-12-28)
 	local open          -- the open zone's map; false: all closed; nil: not chosen yet
 	local allowed = false   -- the shown map has points at all (not the world's)
+	-- The open zone's recipes, by a click on a column's name (user, 2026-12-28); not
+	-- kept. No key at first: by skill, the NPCs as they come.
+	local recSort = { desc = false }
+	-- The map whose list stays though nobody is left on it: the last profession
+	-- was unticked in the list itself, and is to be ticked there again.
+	local kept
+	local ARROW = 16   -- beside the word Profession: it opens a menu
 
-	-- The map fills the screen: without the quest log at its side.
-	local function Place()
-		return WorldMapFrame:IsShown() and not (QuestMapFrame and QuestMapFrame:IsVisible())
-			and WorldMapFrame.ScrollContainer or nil
+	local function Place() return WorldMapFrame:IsShown() and WorldMapFrame.ScrollContainer or nil end
+	-- The quest log at the map's side: the list goes over it, opened anew each time
+	-- (sideOn), else the map would open without the log.
+	local sideOn = false
+	local function Side()
+		local log = QuestMapFrame
+		return log and log:IsVisible() and (log:GetWidth() or 0) > 100 and log or nil
+	end
+	local function Open(on)
+		if Side() then sideOn = on else RA.db.mapList = on or nil end
 	end
 
 	local function Ticked()
@@ -931,6 +1008,38 @@ do
 		end
 		SortLand(zones)
 		return zones
+	end
+
+	-- { { point, its recipes } } in the order chosen; the NPCs by the first of theirs
+	local function Sorted(points)
+		local key, desc, groups = recSort.key, recSort.desc, {}
+		for i, p in ipairs(points) do
+			local recipes, value, at = BySkill(p.recipes), {}, {}
+			for k, r in ipairs(recipes) do
+				at[r] = k
+				if key == "name" then value[r] = r.name
+				elseif key == "prof" then value[r] = RA.ProfessionName(r.prof)
+				elseif key == "skill" then value[r] = r.recipe.skill or 0
+				elseif key == "cost" and p.kind ~= "quests" then
+					local copper, _, favor = RA.Price(r.recipe)
+					value[r] = favor and 1e12 + favor or copper   -- another coin: after the money
+				end
+			end
+			if key then
+				table.sort(recipes, function(a, b)
+					if value[a] ~= value[b] then return Before(value[a], value[b], desc) end
+					return at[a] < at[b]
+				end)
+			end
+			groups[i] = { p, recipes, value = value[recipes[1]], at = i }
+		end
+		if key then
+			table.sort(groups, function(a, b)
+				if a.value ~= b.value then return Before(a.value, b.value, desc) end
+				return a.at < b.at
+			end)
+		end
+		return groups
 	end
 
 	local function LightRow(row)
@@ -1005,6 +1114,12 @@ do
 		for k = 4, 1, -1 do
 			local fs, div = row.cells[k], k > 1 and row.divs[k + 1]
 			local cw = widths[k - 1]
+			local hit = row.hits and row.hits[k]
+			if hit then
+				hit:ClearAllPoints()
+				hit:SetPoint("TOPRIGHT", -right, 0)
+				hit:SetPoint("BOTTOMLEFT", row, k > 1 and "BOTTOMRIGHT" or "BOTTOMLEFT", k > 1 and -right - cw - 10 or 0, 0)
+			end
 			fs:SetShown(texts[k] ~= nil)
 			if div then div:SetShown(texts[k] ~= nil and cw ~= nil) end
 			if texts[k] ~= nil then
@@ -1034,12 +1149,81 @@ do
 		end
 	end
 
+	-- Where the menu of professions hangs: not on its arrow itself, which moves with
+	-- the list as they are ticked, and the menu would go from under the mouse.
+	local function PlaceMenu(arrow)
+		local left = arrow:GetParent():GetLeft()   -- the column's
+		if arrow:IsMenuOpen() or not left then return end
+		list.menuAt:ClearAllPoints()
+		list.menuAt:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, arrow:GetBottom())
+	end
+
+	local function HeadTip(at, title, tip, click)
+		GameTooltip:SetOwner(at, "ANCHOR_TOP")
+		GameTooltip:SetText(title, 1, 0.82, 0)
+		if tip then GameTooltip:AddLine(tip, 1, 1, 1, true) end
+		GameTooltip:AddLine(click, 0.5, 0.8, 1, true)
+		GameTooltip:Show()
+	end
+
+	local function HeadLight(f)
+		local light = f:CreateTexture(nil, "HIGHLIGHT")
+		light:SetAllPoints()
+		light:SetColorTexture(0.35, 0.75, 0.85, 0.10)
+	end
+
+	-- The names of the columns on a row, each a button that sorts by it. cols:
+	-- { key, word, tip, down first }
+	local function Heads(row, sort, cols)
+		row.hits = {}
+		for k, col in ipairs(cols) do
+			local hit = CreateFrame("Button", nil, row)
+			HeadLight(hit)
+			hit:SetScript("OnClick", function()
+				SortBy(sort, col[1], col[4])
+				List.Refresh()
+				if sort == zoneSort then list.scroll:SetVerticalScroll(0) end
+			end)
+			hit:SetScript("OnEnter", function(self) HeadTip(self, col[2], col[3], L.SORT_TIP) end)
+			hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+			row.hits[k] = hit
+		end
+	end
+
+	-- The arrow beside the word Profession: the word sorts, the arrow opens the
+	-- professions' ticks (user, 2026-12-28).
+	local function ProfArrow(hit)
+		local arrow = CreateFrame("DropdownButton", nil, hit)
+		arrow:SetPoint("TOPRIGHT")
+		arrow:SetPoint("BOTTOMRIGHT")
+		arrow:SetWidth(ARROW + 4)
+		HeadLight(arrow)
+		local down = arrow:CreateTexture(nil, "ARTWORK")
+		down:SetTexture("Interface\\Buttons\\UI-SortArrow")   -- it points down
+		down:SetTexCoord(0, 0.5625, 0, 1)
+		down:SetSize(9, 8)
+		down:SetPoint("CENTER", 0, -1)
+		down:SetVertexColor(unpack(ns.Look.GOLD))
+		arrow.menuMixin = Skin()   -- before the menu: it is made with it
+		if arrow.SetMenuAnchor and AnchorUtil then
+			arrow:SetMenuAnchor(AnchorUtil.CreateAnchor("TOPLEFT", list.menuAt, "BOTTOMLEFT", 0, 0))
+		end
+		arrow:SetupMenu(function(_, root) ProfTicks(root) end)
+		arrow:SetScript("OnEnter", function(self)
+			if self:IsMenuOpen() then return end
+			PlaceMenu(self)
+			HeadTip(self, L.RCOL_PROF, nil, L.MAP_PROF_TIP)
+		end)
+		arrow:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		list.profArrow = arrow
+	end
+
 	-- The columns by all there is, a closed zone's too: the list keeps its width.
 	local function Widths(zones)
 		local HEAD = ns.Look.HEAD
 		local zone = { Wide(L.COL_LEVEL, HEAD), Wide(L.COL_NOW, HEAD), Wide(L.COL_LATER, HEAD) }
 		-- the profession apart from the skill, no coordinates (user, 2026-12-28)
-		local rec = { Wide(L.RCOL_PROF), Wide(L.RCOL_SKILL), Wide(L.RCOL_COST), words = true }
+		local rec = { Wide(L.RCOL_PROF) + ARROW, Wide(L.RCOL_SKILL), Wide(L.RCOL_COST), words = true }
 		local names, recipes, seen = Wide(L.COL_ZONE, HEAD), Wide(L.RCOL_RECIPE), {}
 		for _, z in ipairs(zones) do
 			names = math.max(names, Wide("+ " .. z.name, HEAD))
@@ -1060,35 +1244,38 @@ do
 		return zone, rec, math.max(names + zone[1] + zone[2] + zone[3] + 30, recipes + rec[1] + rec[2] + rec[3] + 30) + 14
 	end
 
-	local function Fill(zones, room, most)
+	-- full: as large as the room, over the quest log; bar: with room for the bar
+	local function Fill(zones, room, most, full, bar)
 		local Look = ns.Look
 		local GOLD, WHITE = Look.GOLD, Look.WHITE
 		local NOW, LATER = RA.STATUS_COLOR.now, RA.STATUS_COLOR.skill
 		local zoneW, recW, w = Widths(zones)
-		w = math.floor(math.min(w, most - 2 * SIDE - BAR_W))
+		w = math.floor(full and most - 2 * SIDE - (bar and BAR_W or 0) or math.min(w, most - 2 * SIDE - BAR_W))
 		-- one zone: open; else where you are, or the first
 		local at = open
 		if #zones == 1 and open ~= false then at = zones[1].map end
 		local found = false
 		for _, z in ipairs(zones) do found = found or z.map == at end
-		if at ~= false and not found then
+		if at ~= false and not found and zones[1] then
 			local here = RA.PlayerZone()
-			at = zones[1] and zones[1].map
+			at = zones[1].map
 			for _, z in ipairs(zones) do if z.map == here then at = here end end
 			open = at
 		end
 		local n, y = 0, 0
-		-- ground: the row's own colour, else the window's
-		local function Add(kind, h, texts, widths, indent, font, ground)
-			n = n + 1
-			local row = Row(n)
+		-- ground: the row's own colour, else the window's; row: not one of the many
+		local function Add(kind, h, texts, widths, indent, font, ground, row)
+			if not row then
+				n = n + 1
+				row = Row(n)
+			end
 			row.kind, row.zone, row.point, row.recipe = kind, nil, nil, nil
 			row:ClearAllPoints()
 			row:SetPoint("TOPLEFT", 0, -y)
 			row:SetSize(w, h)
 			row.bg:SetShown(ground ~= nil)
 			if ground then row.bg:SetColorTexture(unpack(ground)) end
-			row:EnableMouse(kind ~= "head")
+			row:EnableMouse(kind ~= "head" and kind ~= "none")
 			Cells(row, w, texts, widths, indent, font)
 			row:Show()
 			y = y + h
@@ -1098,6 +1285,19 @@ do
 		-- list): a gold frame, apart from the others, its name gold on a lighter
 		-- ground, the recipes on a darker one. The other zones' names are white.
 		list.box:Hide()
+		-- the one it is sorted by: white
+		local function Head(sort, key, word) return { word, sort.key == key and WHITE or GOLD } end
+		local headed = false
+		local function RecipeHead()
+			headed = true
+			Add("head", LIST_ROW, { Head(recSort, "name", L.RCOL_RECIPE), Head(recSort, "prof", L.RCOL_PROF),
+				Head(recSort, "skill", L.RCOL_SKILL), Head(recSort, "cost", L.RCOL_COST) }, recW, 6,
+				"GameFontNormal", Look.WELL, list.recHead)
+		end
+		if not zones[1] then   -- kept: its menu is there to tick a profession again
+			RecipeHead()
+			Add("none", LIST_ROW, { { L.MAP_NOBODY, Look.GREY } }, recW, 6, "GameFontHighlight")
+		end
 		for i, z in ipairs(zones) do
 			local isOpen = z.map == at
 			if isOpen and i > 1 then y = y + APART end
@@ -1107,11 +1307,11 @@ do
 				isOpen and Look.PICKED or nil).zone = z.map
 			if isOpen then
 				list.openAt = top
-				Add("head", LIST_ROW, { { L.RCOL_RECIPE, GOLD }, { L.RCOL_PROF, GOLD }, { L.RCOL_SKILL, GOLD }, { L.RCOL_COST, GOLD } }, recW, 6,
-					"GameFontNormal", Look.WELL)
-				for _, p in ipairs(z.points) do
+				RecipeHead()
+				for _, group in ipairs(Sorted(z.points)) do
+					local p = group[1]
 					Add("npc", LIST_ROW, { { ("|T%s:14|t %s"):format(ICON[p.kind], p.quest or p.name or ""), GOLD } }, recW, 6, "GameFontHighlight", BAND).point = p
-					for _, r in ipairs(BySkill(p.recipes)) do
+					for _, r in ipairs(group[2]) do
 						local row = Add("recipe", LIST_ROW, { { r.name, r.status == "now" and NOW or LATER },
 							{ RA.ProfessionName(r.prof), WHITE }, { r.recipe.skill or 0, WHITE },
 							{ p.kind == "quests" and "" or Cost(r.recipe), WHITE } }, recW, 24, "GameFontHighlight", Look.WELL)
@@ -1126,16 +1326,18 @@ do
 			end
 		end
 		for i = n + 1, #list.rows do list.rows[i]:Hide() end
+		if not headed then list.recHead:Hide() end   -- not before: its menu would close
 		list.head:SetSize(w, ZONE_H)
-		Cells(list.head, w, { { L.COL_ZONE, GOLD }, { L.COL_LEVEL, GOLD }, { L.COL_NOW, GOLD }, { L.COL_LATER, GOLD } },
-			zoneW, 6, Look.HEAD)
+		Cells(list.head, w, { Head(zoneSort, "name", L.COL_ZONE), Head(zoneSort, "levels", L.COL_LEVEL),
+			Head(zoneSort, "now", L.COL_NOW), Head(zoneSort, "later", L.COL_LATER) }, zoneW, 6, Look.HEAD)
 		-- as high as its rows, the bar only when they don't fit
 		local above = LIST_TOP + ZONE_H
 		local fits = above + y + SIDE <= room
-		local bar = list.scroll.ScrollBar
-		if bar then bar:SetShown(not fits) end
+		local scrollBar = list.scroll.ScrollBar
+		if scrollBar then scrollBar:SetShown(not fits) end
 		list.content:SetSize(w, math.max(1, y))
-		list:SetSize(w + 2 * SIDE + (fits and 0 or BAR_W), fits and above + y + SIDE or room)
+		if full then list:SetSize(most, room)
+		else list:SetSize(w + 2 * SIDE + (fits and 0 or BAR_W), fits and above + y + SIDE or room) end
 		if fits then list.scroll:SetVerticalScroll(0) end
 		return fits, room - above - SIDE, y
 	end
@@ -1156,15 +1358,18 @@ do
 		list.title:SetPoint("LEFT", list, "TOPLEFT", 53, -23)
 		list.title:SetTextColor(unpack(Look.GOLD))
 		Look.Font(list.title)
-		list.title:SetText(L.COL_VENDORS)
+		list.title:SetText(L.MAP_LIST)
 		local close = CreateFrame("Button", nil, list, "UIPanelCloseButton")
 		close:SetSize(20, 20)
 		close:SetPoint("TOPRIGHT", -5, -5)
 		Look.Close(close, 2)
 		close:SetScript("OnClick", function()
-			RA.db.mapList = nil
+			kept = nil
+			Open(false)
 			List.Refresh()
 		end)
+		list.menuAt = CreateFrame("Frame", nil, UIParent)
+		list.menuAt:SetSize(1, 1)
 		list.rows = {}
 		list.scroll = CreateFrame("ScrollFrame", nil, list, "UIPanelScrollFrameTemplate")
 		list.scroll:SetPoint("TOPLEFT", SIDE, -LIST_TOP - ZONE_H)
@@ -1182,36 +1387,77 @@ do
 		local rows = list.rows
 		list.rows, list.content = {}, list
 		list.head = Row(1)
-		list.rows, list.content = rows, list.scroll:GetScrollChild()
+		list.content = list.scroll:GetScrollChild()
+		list.rows = {}
+		list.recHead = Row(1)   -- the open zone's: one, wherever it is, for its menu
+		list.rows = rows
 		list.head:SetPoint("TOPLEFT", SIDE, -LIST_TOP)
 		list.head:EnableMouse(false)
+		Heads(list.head, zoneSort, { { "name", L.COL_ZONE, L.COL_TIP_ZONE }, { "levels", L.COL_LEVEL, L.COL_TIP_LEVEL },
+			{ "now", L.COL_NOW, L.COL_TIP_NOW, true }, { "later", L.COL_LATER, L.COL_TIP_LATER, true } })
+		Heads(list.recHead, recSort, { { "name", L.RCOL_RECIPE }, { "prof", L.RCOL_PROF },
+			{ "skill", L.RCOL_SKILL, L.RCOL_TIP_SKILL }, { "cost", L.RCOL_COST } })
+		ProfArrow(list.recHead.hits[2])
 		list.box = CreateFrame("Frame", nil, list.content)
 		list.box:SetFrameLevel(list.content:GetFrameLevel() + 5)   -- its lines over the rows
 		Look.Edge(list.box, 0, Look.BRONZE)
 		list:Hide()
 		-- under the menus of the button above the map while they are open
-		if button and button.OnMenuOpened and button.OnMenuClosed then
-			hooksecurefunc(button, "OnMenuOpened", function() list:SetFrameStrata("FULLSCREEN") end)
-			hooksecurefunc(button, "OnMenuClosed", function() list:SetFrameStrata("FULLSCREEN_DIALOG") end)
+		for _, b in pairs({ button, list.profArrow }) do
+			if b.OnMenuOpened and b.OnMenuClosed then
+				hooksecurefunc(b, "OnMenuOpened", function()
+					list:SetFrameStrata("FULLSCREEN")
+					GameTooltip:Hide()
+				end)
+				hooksecurefunc(b, "OnMenuClosed", function() list:SetFrameStrata("FULLSCREEN_DIALOG") end)
+			end
 		end
+	end
+
+	local function OpenList()
+		GameTooltip:Hide()
+		if Side() then RecipeAssistant_MapPanelHide() end   -- the drops' list, in that place
+		Open(true)
+		if not Ticked() then
+			-- nobody is on the map: all who sell or teach
+			RA.db.mapShow = RA.db.mapShow or {}
+			RA.db.mapShow.vendors = true
+			Set("mapShow", "trainers", true)
+		else
+			List.Refresh()
+		end
+	end
+
+	-- Under the coin, or in its place where the zone has no drops.
+	local function PlaceNpcTab()
+		local coin = _G.RecipeAssistantMapTab
+		if not (npcTab and coin) then return end
+		if not coin:IsShown() then pcall(RecipeAssistant_PlaceMapTab) end
+		npcTab:ClearAllPoints()
+		npcTab:SetPoint("TOP", coin, "TOP", 0, coin:IsShown() and -TAB_STEP or 0)
+	end
+	local function BuildNpcTab()
+		local coin = _G.RecipeAssistantMapTab
+		if npcTab or not coin then return end
+		npcTab = MapTab("RecipeAssistantMapNpcTab", "Interface\\Icons\\INV_Misc_Bag_10", L.MAP_LIST)
+		npcTab:SetScript("OnClick", function()
+			if RecipeAssistant_SideList() then
+				kept = nil
+				Open(false)
+				List.Refresh()
+			else
+				OpenList()
+			end
+		end)
+		coin:HookScript("OnShow", PlaceNpcTab)
+		coin:HookScript("OnHide", PlaceNpcTab)
 	end
 
 	local function BuildOpener()
 		if opener then return end
-		opener = ns.Look.Button(UIParent, 70, 24, L.COL_VENDORS)
+		opener = ns.Look.Button(UIParent, 80, 24, L.MAP_LIST)
 		opener:SetFrameStrata("FULLSCREEN_DIALOG")
-		opener:SetScript("OnClick", function()
-			GameTooltip:Hide()
-			RA.db.mapList = true
-			if not Ticked() then
-				-- nobody is on the map: all who sell or teach
-				RA.db.mapShow = RA.db.mapShow or {}
-				RA.db.mapShow.vendors = true
-				Set("mapShow", "trainers", true)
-			else
-				List.Refresh()
-			end
-		end)
+		opener:SetScript("OnClick", OpenList)
 		opener:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 			GameTooltip:SetText(RA.TITLE, 1, 1, 1)
@@ -1221,14 +1467,40 @@ do
 		opener:Hide()
 	end
 
+	-- Over the quest log now: Quest Assistant hides what is under it, no tab lit
+	function RecipeAssistant_SideList() return list ~= nil and list:IsShown() and list.side or false end
+	local wasSide = false
+	local function TellTabs()
+		local now = RecipeAssistant_SideList()
+		if npcTab then npcTab:SetChecked(now) end   -- a click changes it by itself
+		if now == wasSide then return end
+		wasSide = now
+		if QuestAssistant_LogGlass then pcall(QuestAssistant_LogGlass) end
+		if QuestAssistant_PaintMapTabs then pcall(QuestAssistant_PaintMapTabs) end
+	end
+
+	-- another tab of the map's side was clicked: that place is its
+	function List.CloseSide()
+		if not sideOn then return end
+		sideOn = false
+		List.Refresh()
+	end
+
 	-- now: the points are drawn anew, on a map that can have them or not.
 	function List.Refresh(can)
 		if can ~= nil then allowed = can end
 		local at = allowed and Place()
 		-- nobody on this map: no window, its button pale (user, 2026-12-28); the
 		-- list is back by itself where there is someone
-		local some = shown[1] ~= nil
-		local on = at and RA.db.mapList and Ticked() and some
+		-- emptied by its own menu it stays, till another map
+		local some, map = shown[1] ~= nil, WorldMapFrame:GetMapID()
+		if list and list:IsShown() and list.profArrow:IsMenuOpen() then kept = map
+		elseif some or kept ~= map then kept = nil end
+		some = some or kept ~= nil
+		local side = at and Side()
+		local wanted = RA.db.mapList
+		if side then wanted = sideOn end
+		local on = at and wanted and Ticked() and some
 		if at then BuildOpener() end
 		if opener then
 			opener:SetShown(at and not on or false)
@@ -1238,21 +1510,40 @@ do
 				opener:SetPoint("TOPRIGHT", at, "TOPRIGHT", -8, -8)
 			end
 		end
+		if side then BuildNpcTab() end
+		if npcTab then
+			npcTab:SetShown(side and true or false)
+			npcTab:SetEnabled(some or not Ticked())   -- pale as the button
+			npcTab:SetAlpha((some or not Ticked()) and 1 or 0.5)
+			if side then PlaceNpcTab() end
+		end
 		if not on then
 			if list and list:IsShown() then
 				list:Hide()
 				Unlight()
 			end
+			TellTabs()
 			if QuestAssistant_PlaceMapList then pcall(QuestAssistant_PlaceMapList) end
 			return
 		end
 		Build()
 		list:ClearAllPoints()
-		list:SetPoint("TOPRIGHT", at, "TOPRIGHT", -8, -8)
-		local by = at:GetEffectiveScale() / list:GetEffectiveScale()
-		local was = list.openWas
-		local fits, view, all = Fill(Zones(), at:GetHeight() * by - 16, at:GetWidth() * by * 0.4)
+		list.side = side ~= nil
+		list:SetFrameLevel(side and 100 or 5)   -- over the lists of the other tabs
+		local by = (side or at):GetEffectiveScale() / list:GetEffectiveScale()
+		local was, zones = list.openWas, Zones()
+		local fits, view, all
+		if side then
+			list:SetPoint("TOPLEFT", side, "TOPLEFT")
+			local h, w = side:GetHeight() * by, side:GetWidth() * by
+			fits, view, all = Fill(zones, h, w, true)
+			if not fits then fits, view, all = Fill(zones, h, w, true, true) end
+		else
+			list:SetPoint("TOPRIGHT", at, "TOPRIGHT", -8, -8)
+			fits, view, all = Fill(zones, at:GetHeight() * by - 16, at:GetWidth() * by * 0.4)
+		end
 		list:Show()
+		TellTabs()
 		-- another zone opened: its head at the top, else out of sight
 		if not fits and was ~= open and open then
 			list.scroll:UpdateScrollChildRect()
@@ -1278,10 +1569,14 @@ do
 	function List.Hook()
 		local function Again() C_Timer.After(0, function() List.Refresh() end) end
 		WorldMapFrame:HookScript("OnShow", Again)
-		WorldMapFrame:HookScript("OnHide", function() List.Refresh() end)
+		WorldMapFrame:HookScript("OnHide", function()
+			sideOn = false
+			List.Refresh()
+		end)
 		if QuestMapFrame then
 			QuestMapFrame:HookScript("OnShow", Again)
 			QuestMapFrame:HookScript("OnHide", Again)
+			QuestMapFrame:HookScript("OnSizeChanged", Again)
 		end
 		if WorldMapFrame.ScrollContainer then WorldMapFrame.ScrollContainer:HookScript("OnSizeChanged", Again) end
 	end
@@ -1945,6 +2240,7 @@ end
 
 -- Quest Assistant's tabs put the list away (it calls this when it is there)
 RecipeAssistant_MapPanelHide = function()
+	if List.CloseSide then List.CloseSide() end
 	if panel and panel:IsShown() then
 		panel:Hide()
 		RA.db.mapPanel = false
@@ -1953,33 +2249,16 @@ end
 
 local function BuildTab()
 	if tabButton or not WorldMapFrame then return end
-	-- UIParent's, the look of Quest Assistant's map tabs beside it
-	tabButton = CreateFrame("CheckButton", "RecipeAssistantMapTab", UIParent)
-	tabButton:SetFrameStrata("FULLSCREEN_DIALOG")
-	tabButton:SetSize(32, 32)
-	local frame = tabButton:CreateTexture(nil, "BACKGROUND")
-	frame:SetTexture("Interface\\SpellBook\\SpellBook-SkillLineTab")
-	frame:SetSize(64, 64)
-	frame:SetPoint("TOPLEFT", -3, 11)
-	tabButton:SetNormalTexture("Interface\\Icons\\INV_Misc_Coin_01")
-	tabButton:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-	tabButton:SetCheckedTexture("Interface\\Buttons\\CheckButtonHilight")
-	if tabButton.GetCheckedTexture and tabButton:GetCheckedTexture() then tabButton:GetCheckedTexture():SetBlendMode("ADD") end
+	tabButton = MapTab("RecipeAssistantMapTab", "Interface\\Icons\\INV_Misc_Coin_01", L.MAP_TAB)
 	tabButton:SetScript("OnClick", function(self)
 		if not pcall(BuildPanel) or not panel then return end
+		List.CloseSide()
 		local open = not panel:IsShown()
 		panel:SetShown(open)
 		self:SetChecked(open)
 		RA.db.mapPanel = open
 		if open then Pins.PanelRefresh(WorldMapFrame:GetMapID()) end
 	end)
-	tabButton:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText(L.MAP_TAB, 1, 1, 1)
-		GameTooltip:Show()
-	end)
-	tabButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
-	tabButton:Hide()
 	-- nothing here may stop the map's other handlers: an error of ours took
 	-- the coins with it once
 	local function Safe()

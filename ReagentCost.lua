@@ -383,6 +383,16 @@ end
 -- auction house's 5% taken (user, 2026-12-28: the price before the profit).
 local AH_CUT = 0.95
 local Takes          -- below
+-- The item a recipe makes; nil: none, an enchantment. Nothing to sell then: no
+-- price of it, no profit, no dashes for them either (user, 2026-12-28).
+local function Makes(recipeID)
+	local item = (Takes(recipeID) or {}).item
+	if not item or item == 0 then
+		local recipe = RA.RecipeDetails(recipeID)
+		item = recipe and recipe.creates
+	end
+	return item ~= 0 and item or nil
+end
 local madeCell, hideMade, madeLines
 local madeRows
 local iconDown       -- how far under the icon its ring or the words beside it reach
@@ -454,7 +464,7 @@ local function Made(form)
 	local auction = Word("AUCTION", "Auction")
 	local function At(word, n) return n and word .. " \195\151" .. n or word end
 	if low then Row(auction, low, AH_CUT, At(L.LOWEST, nLow))
-	elseif LastScan() then Row(auction, nil, AH_CUT) end
+	elseif LastScan() and Makes(recipe) then Row(auction, nil, AH_CUT) end
 	-- none known yet: a dash, the row stays, as in Craft (user, 2026-12-28);
 	-- Auctionator alone has no median
 	if median or low and AuctionHouseAssistant_Price then Row(auction, median, AH_CUT, At(L.MEDIAN, nMedian)) end
@@ -970,12 +980,7 @@ end
 -- 5% taken; nil: nobody buys it, or not known.
 local function Sale(api, info, what)
 	local best = Professions.GetHighestLearnedRecipe(info) or info
-	local slots = Takes(best.recipeID)
-	local item = slots.item
-	if not item or item == 0 then
-		local recipe = RA.RecipeDetails(best.recipeID)
-		item = recipe and recipe.creates
-	end
+	local slots, item = Takes(best.recipeID), Makes(best.recipeID)
 	local link = item and Link(item)   -- none: an enchantment
 	if not link then return end
 	local vendor, auction = Prices(api, link)
@@ -1022,7 +1027,8 @@ function ns.NetCost(info, recipe)
 	local what = RA.db.listPrice == "auction" and "auction" or "vendor"
 	local dear = RA.db.listPrice == "vendor" or RA.db.listPrice == "auction"
 	return { value = value, by = not value and 1e12 + cost or dear and -value or value,
-		cost = cost, sale = Sale(api, info, what), what = what, lesson = lesson }
+		cost = cost, sale = Sale(api, info, what), what = what, lesson = lesson,
+		sells = Makes((Professions.GetHighestLearnedRecipe(info) or info).recipeID) ~= nil }
 end
 
 -- The same as the table of the item tooltips, in the words our tables have
@@ -1030,9 +1036,12 @@ end
 local function NetTable(e)
 	local Coins = ns.Reagents.Coins
 	local auction = e.what == "auction"
-	local heads = { { "craft", L.CCOL_COST }, { "vendor", auction and Word("AUCTION", "Auction") or L.FROM_KINDS.vendor },
-		{ "total", L.CCOL_PROFIT } }
-	if e.lesson then heads[4] = { "recipe", L.RCOL_RECIPE } end
+	local heads = { { "craft", L.CCOL_COST } }
+	if e.sells then
+		heads[2] = { "vendor", auction and Word("AUCTION", "Auction") or L.FROM_KINDS.vendor }
+		heads[3] = { "total", L.CCOL_PROFIT }
+	end
+	if e.lesson then heads[#heads + 1] = { "recipe", L.RCOL_RECIPE } end
 	-- a loss with its minus, as in the list (user, 2026-12-28)
 	local left, total = e.sale and e.sale - e.cost, DASH
 	if left then total = left < 0 and "|cffff6666-" .. Coins(-left) .. "|r" or "|cff40ff40" .. Coins(left) .. "|r" end

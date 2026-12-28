@@ -94,11 +94,15 @@ yet. Only recipes you don't know count.
   recipes, their chance and all its places in the zone.
 - On a continent, points that would lie on one another are one: hover it for each
   of them in turn with its own recipes, click it for their zone's map.
-- **NPCs,** a button at the right of the full-screen map: a list of everyone on
-  it, by zone, one zone open at a time, each with the recipes, the skill they need
-  and what they cost. Point at a line and its point lights up on the map, at a
-  zone's name and all of the zone's do; click an NPC for a waypoint. It follows the
-  ticks in the button's menu; with none, it ticks Vendors and Trainers. On a map
+- **Trainers,** a button in the map's right corner and a tab at the map's side, under
+  the coin: a list of everyone on it, vendors too (with the
+  quest log open beside the map, in the log's place), by zone, one zone open at a
+  time, each with the recipes, the skill they need and what they cost. Point at a line and its point lights up on the map, at a
+  zone's name and all of the zone's do; click an NPC for a waypoint. Click a
+  column's name to sort by it, the zones as well as the recipes, again the other way
+  round. The arrow beside Profession opens a menu: tick the ones to show. They
+  are the same ticks as in the button's menu, so the map follows. The list shows
+  what is ticked in the button's menu; with none, it ticks Vendors and Trainers. On a map
   with nobody on it there is only the button, pale.
 - The red cross on the button puts it all back.
 
