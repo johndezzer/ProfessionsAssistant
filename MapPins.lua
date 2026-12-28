@@ -63,12 +63,47 @@ function RecipeAssistantPinMixin:Light(on)
 	end
 	self.disc:SetShown(on)
 	if on then self.pulse:Play() else self.pulse:Stop() end
-	self.Icon:SetSize(on and 24 or 16, on and 24 or 16)
+	self:Sizes(on and 24 or 16)
+end
+
+-- A vendor's bag is brown, as the map is, and wasn't seen on it (user,
+-- 2026-12-28): in our turquoise, its light twice, a dark edge around it. The
+-- other kinds as they are; the map uses a pin again for another kind.
+local BAG = { 0.40, 0.95, 1 }
+function RecipeAssistantPinMixin:Sizes(size)
+	self.Icon:SetSize(size, size)
+	if self.edge then
+		self.edge:SetSize(size + 5, size + 5)
+		self.glow:SetSize(size, size)
+	end
+end
+function RecipeAssistantPinMixin:Paint(kind)
+	local bag = kind == "vendors"
+	if bag and not self.edge then
+		self.edge = self:CreateTexture(nil, "BORDER")
+		self.glow = self:CreateTexture(nil, "ARTWORK", nil, 1)
+		for _, t in ipairs({ self.edge, self.glow }) do
+			t:SetTexture(ICON.vendors)
+			t:SetPoint("CENTER", self.Icon)
+		end
+		self.edge:SetVertexColor(0, 0, 0)
+		self.glow:SetDesaturated(true)
+		self.glow:SetVertexColor(unpack(BAG))
+		self.glow:SetBlendMode("ADD")
+	end
+	if self.edge then
+		self.edge:SetShown(bag)
+		self.glow:SetShown(bag)
+	end
+	self.Icon:SetDesaturated(bag)
+	if bag then self.Icon:SetVertexColor(unpack(BAG)) else self.Icon:SetVertexColor(1, 1, 1) end
 end
 
 function RecipeAssistantPinMixin:OnAcquired(points, x, y)
 	self.points = points
 	live[self] = true
+	self:Paint(points[1].kind)
+	self:Sizes(16)
 	self:Light(false)
 	self:SetPosition(x, y)
 	local kind, now = points[1].kind, false
