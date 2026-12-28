@@ -191,7 +191,10 @@ for every enchant, Enchant and then Yes to replace the last one.
 **How it's solved:** the small button left of Enchant (Create in the other
 professions) takes a key: click it, then press the key; a right click removes
 it. The key presses Enchant, and pressed again, Yes. It says Yes only
-where an enchant is replaced with the same one. It works while the profession
+where an enchant is replaced with the same one. The number left of it is how many
+enchants to do in a row: after each one the next begins by itself, so the key is
+pressed once for each and not twice. The Yes stays yours, the game lets no addon
+say it. It works while the profession
 window is open and you are out of combat, and changes nothing in the game's key
 bindings.
 
@@ -209,7 +212,8 @@ above your rank too. Next, a tick in the menu itself, shows the step of
 50 you are in (150-200 at 171, 200-250 from 200 on), the
 recipes you haven't learned too, whatever is ticked in Color. It is ticked
 at first; the red cross on Filter puts everything back to that. Flat list shows
-them all by that skill, without the headings. Your favorites stay at the top whatever is filtered.
+them all by that skill, without the headings; with Recommended or favorites
+over them they stand under Others. Your favorites stay at the top whatever is filtered.
 
 Under them, Recommended has the five best orange and yellow recipes (with
 Auctionator), by what Price in the Filter menu shows: the cheapest to craft, or

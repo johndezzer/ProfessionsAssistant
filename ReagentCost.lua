@@ -1622,6 +1622,33 @@ local function SkinRow(row)
 	end
 end
 
+-- Recommended's heading told from the others (user, 2026-12-28): a warm ground,
+-- fading to the right, in a gold frame. The row is used again for the others.
+local WARM = { 0.40, 0.25, 0.06 }
+local warm = setmetatable({}, { __mode = "k" })
+local function SkinBest(row, node)
+	if not (row.CollapseButton and row.GetNormalTexture) then return end
+	local data = node and node.GetData and node:GetData()
+	local on = data ~= nil and data.best ~= nil
+	local own = warm[row]
+	if on and not own then
+		local fill = row:CreateTexture(nil, "BACKGROUND", nil, -7)
+		fill:SetAllPoints()
+		if fill.SetGradient and CreateColor then
+			fill:SetColorTexture(1, 1, 1)
+			fill:SetGradient("HORIZONTAL", CreateColor(WARM[1], WARM[2], WARM[3], 1), CreateColor(WARM[1], WARM[2], WARM[3], 0.15))
+		else
+			ns.Look.Paint(fill, WARM, 0.6)
+		end
+		local edge = CreateFrame("Frame", nil, row)   -- over the quiet frame all have
+		edge:SetAllPoints()
+		ns.Look.Edge(edge, 0, ns.Look.RIM)
+		own = { fill, edge }
+		warm[row] = own
+	end
+	for _, part in ipairs(own or {}) do part:SetShown(on) end
+end
+
 -- The professions at the window's side (user, 2026-12-28): square pictures in a
 -- bronze frame, the open one's a double one of gold. The frame hangs on the
 -- picture, which the game moves a little when pressed.
@@ -1745,8 +1772,12 @@ local function Skin()
 		Piece(SkinScroll, list.ScrollBar)
 		local box = list.ScrollBox
 		if box and ScrollUtil and ScrollUtil.AddInitializedFrameCallback then
-			ScrollUtil.AddInitializedFrameCallback(box, function(_, row) Piece(SkinRow, row) end, skinned)
-			if box:GetView() then box:ForEachFrame(function(row) Piece(SkinRow, row) end) end
+			local function Paint(row, node)
+				Piece(SkinRow, row)
+				Piece(SkinBest, row, node)
+			end
+			ScrollUtil.AddInitializedFrameCallback(box, function(_, row, node) Paint(row, node) end, skinned)
+			if box:GetView() then box:ForEachFrame(Paint) end
 		end
 	end
 	if form then

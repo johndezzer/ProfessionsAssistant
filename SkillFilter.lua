@@ -393,6 +393,31 @@ local function Flatten(_, root)
 	return true
 end
 
+-- With the favourites or Recommended over it the flat list has a heading as they
+-- have, "Others" (user, 2026-12-28: not only a gap between them); alone, none.
+-- Returns whether that changed.
+local OTHERS = -3
+local function HeadOthers(page, root)
+	local all, over
+	for _, node in ipairs(root:GetNodes()) do
+		if node:GetData().flat then all = node else over = true end
+	end
+	local data = all and all:GetData()
+	if not data or (data.categoryInfo ~= nil) == (over == true) then return false end
+	if over then
+		data.topPadding = nil
+		data.categoryInfo = { name = L.OTHERS, uiOrder = 0, group = LEARNED, categoryID = OTHERS }
+		Put(all, { topPadding = true, order = -1 }, 1)
+		local collapses = page.GetCollapses and page:GetCollapses()
+		if collapses and collapses[OTHERS] then all:SetCollapsed(true) end
+	else
+		data.topPadding, data.categoryInfo = true, nil
+		all:Remove(all:GetNodes()[1], true)
+		all:SetCollapsed(false)
+	end
+	return true
+end
+
 local function Flat(page, provider)
 	if not RA.db.flatList or C_TradeSkillUI.IsRuneforging() or C_TradeSkillUI.IsTradeSkillGuild()
 		or not Professions.InLocalCraftingMode() then return false end
@@ -504,6 +529,7 @@ local function AfterInit(page)
 	local added = info and Future(page, provider)
 	local flat = info and Flat(page, provider)
 	local best = info and Recommended(page, provider)
+	if flat then Quietly(HeadOthers, page, provider) end
 	local sorted = ns.SortList and ns.SortList(provider:GetRootNode())
 	if not (pruned or sorted or added or back or flat or best) then return end
 	provider:Invalidate()
@@ -572,7 +598,11 @@ local function Attach()
 		chosen = recipe and recipe.favoritesInstance == "recommended" and recipe.recipeID or nil
 	end)
 	-- the prices are others now (ReagentCost.lua)
-	function ns.Recommend(provider) return page.professionInfo and Recommended(page, provider) end
+	function ns.Recommend(provider)
+		local anew = page.professionInfo and Recommended(page, provider)
+		if anew then Quietly(HeadOthers, page, provider) end
+		return anew
+	end
 	function ns.KeepChosen() KeepChosen(page) end
 	if ScrollUtil and ScrollUtil.AddInitializedFrameCallback then
 		ScrollUtil.AddInitializedFrameCallback(list.ScrollBox, function(_, row, node) Row(row, node) end, numbers)

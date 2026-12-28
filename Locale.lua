@@ -186,6 +186,7 @@ local L = {
 	FILTER_PRICE = "Price",
 	-- the section on top of the list, and its tick in the menu (user, 2026-12-28)
 	RECOMMENDED = "Recommended",
+	OTHERS = "Others",        -- the flat list's heading under it (user, 2026-12-28)
 	LIST_LEVEL = "Level",     -- the ticks over the list (user, 2026-12-28); the other one: FILTER_PRICE
 	CRAFT_KEY = "Key",        -- beside Enchant, no key set (user, 2026-12-28)
 	CRAFT_KEY_NONE = "No key",
@@ -193,6 +194,8 @@ local L = {
 	CRAFT_KEY_DOES = "Presses the button on the right, then Yes.",
 	CRAFT_KEY_SET = "Click, then press a key.",
 	CRAFT_KEY_CHANGE = "Click: another key. Right click: none.",
+	CRAFT_TIMES = "How many in a row",   -- the number beside it (user, 2026-12-28)
+	CRAFT_TIMES_YES = "Yes to each is yours: one press of the key.",
 	LIST_NAME = "Name",       -- between them: a click on a word sorts by its column
 	LIST_PRICES = { cost = "Craft cost", vendor = "Vendor profit", auction = "Auction profit" },
 	-- where an item goes, how it is made (Ctrl-click on it)
