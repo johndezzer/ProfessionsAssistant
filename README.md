@@ -276,8 +276,8 @@ and ore (`GatherNodes.lua`) and which mobs drop each cloth (`ClothMobs.lua`).
 Thank you!
 
 The drops of WoW Forever's mobs and their chances (`Data/Drops.lua`, trade
-goods and recipes, and what veins and herbs give now and then) are from **[forever-db](https://github.com/Woulve/forever-db)**, the ForeverDB addon by
-**Fatedfr** (https://github.com/Woulve/forever-db), GPL v3. It merges the
+goods and recipes, and what veins and herbs give now and then) are from **[forever-db](https://github.com/foreverfraddons/forever-db)**, the ForeverDB addon by
+**Fatedfr** (https://github.com/foreverfraddons/forever-db), GPL v3. It merges the
 Drop Tables contributors' WoW Forever loot counts (CC BY-SA 4.0), QuestieDB,
 VMaNGOS, cMaNGOS, pfQuest and AllTheThings; their licences are in
 `LICENSE-ForeverDB/`. Thank you all! Professions Assistant keeps its own copy and

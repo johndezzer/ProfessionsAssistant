@@ -6,12 +6,12 @@ with the addon.
 ## Updated every day, by itself
 
 `.github/workflows/update-data.yml` runs every day on GitHub (and by hand
-from the Actions tab). It fetches **forever-db** (github.com/Woulve/forever-db),
+from the Actions tab). It fetches **forever-db** (github.com/foreverfraddons/forever-db),
 **Drop Tables** (github.com/valcheffnet/DropTables) and **What's Training?**
 (github.com/fusionpit/WhatsTraining), runs the two imports below, and commits
 `Data/` when anything changed.
 
-To run them by hand, with ForeverDB's files in a folder (and, for the drop
+To run them by hand, with ForeverDB's folder, ForeverDB_Full beside it (and, for the drop
 lists to keep only mobs killed on WoW Forever, Drop Tables'
 `DropTables_Data` folder):
 

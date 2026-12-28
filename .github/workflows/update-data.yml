@@ -27,7 +27,9 @@ jobs:
 
       - name: Get forever-db, Drop Tables and What's Training?
         run: |
-          git clone --depth 1 https://github.com/Woulve/forever-db.git src/forever-db
+          # only its two data folders: the whole of it is large
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/foreverfraddons/forever-db.git src/forever-db
+          git -C src/forever-db sparse-checkout set ForeverDB ForeverDB_Full
           git clone --depth 1 https://github.com/valcheffnet/DropTables.git src/DropTables
           git clone --depth 1 https://github.com/fusionpit/WhatsTraining.git addons/WhatsTraining
           mv addons/WhatsTraining/WhatsTraining_RecipeSources addons/
