@@ -193,6 +193,41 @@ w(table.concat(lines))
 w("}\n")
 print(("mobs with zones: %d of %d"):format(zoned, #order))
 
+-- What a gathering node gives beside its ore or herb (user, 2026-12-28: the
+-- chance of a gem from a vein): the nodes are those of Data/GatherNodes.lua.
+-- What is always there (100%) and what has no chance known are left out. A
+-- node without one takes that of a node with its name.
+local nodesOf = {}
+assert(loadfile(to .. "/Data/GatherNodes.lua"))("ProfessionsAssistant", nodesOf)
+local gathered, nodeItems = {}, 0
+for item in pairs(nodesOf.GatherNodes) do gathered[#gathered + 1] = item end
+table.sort(gathered)
+w("-- item -> { node, chance per 10000, ... }: what a node gives now and then\n")
+w("ns.NodeDrops = {\n")
+for _, item in ipairs(gathered) do
+	local function Name(obj) return D.obj and D.obj[obj] and D.obj[obj][1] end
+	local list, chance, byName = (D.odrop or {})[item] or {}, {}, {}
+	for i = 1, #list - 1, 2 do
+		local c = tonumber(list[i + 1]) or 0
+		if c > 0 then
+			chance[list[i]] = c
+			local name = Name(list[i])
+			if name and not byName[name] then byName[name] = c end
+		end
+	end
+	local parts = {}
+	for _, obj in ipairs(nodesOf.GatherNodes[item]) do
+		local c = chance[obj] or byName[Name(obj) or ""]
+		if c and c < 10000 then parts[#parts + 1] = obj .. "," .. math.floor(c + 0.5) end
+	end
+	if #parts > 0 then
+		nodeItems = nodeItems + 1
+		w(("[%d]={%s},\n"):format(item, table.concat(parts, ",")))
+	end
+end
+w("}\n")
+print(("nodes: %d items with a chance"):format(nodeItems))
+
 local f = assert(io.open(to .. "/Data/Drops.lua", "wb"))
 f:write(table.concat(out))
 f:close()

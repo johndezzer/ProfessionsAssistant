@@ -27,8 +27,22 @@ local function AnyColor() return next(Ticked()) ~= nil end
 local STEP, TOP = 50, 300
 local function Ranges() return RA.db.skillRanges end
 local function AnyRange() return next(Ranges()) ~= nil end
-local function RangeTicked(skill)
-	if not AnyRange() or not skill or skill <= 0 then return true end   -- one we don't know stays
+-- "Next" in the menu (user, 2026-12-28): the step of 50 you are in, till you are
+-- through it: 150-200 at 170, 200-250 from 200 on. Nil at the top.
+local function NextRange(prof)
+	local have = prof and RA.Skills()[prof]
+	if not have or have.rank >= TOP then return end
+	local low = math.floor(have.rank / STEP) * STEP
+	return math.max(low, 1), math.min(low + STEP, TOP)
+end
+local function NextTicked(prof)
+	if RA.db.skillNext then return NextRange(prof) end
+end
+local function Between(skill, low, high) return low ~= nil and skill >= low and skill <= high end
+-- low, high: what Next is ticked for, one more step beside the others.
+local function RangeTicked(skill, low, high)
+	if not skill or skill <= 0 or Between(skill, low, high) then return true end   -- one we don't know stays
+	if not AnyRange() then return low == nil end
 	return Ranges()[math.min(math.ceil(skill / STEP), math.ceil(TOP / STEP))] == true
 end
 
@@ -47,7 +61,7 @@ local FAVORITES = -1   -- the category the game puts them under
 -- Out of the list's tree: the known recipes of other colours or skills, then the
 -- headings left with no recipe under them; not the favourites. The game's own spacing rows stay. Returns
 -- whether any recipe is left.
-local function Prune(node)
+local function Prune(node, low, high)
 	local children, left = node:GetNodes(), false
 	for i = #children, 1, -1 do
 		local child = children[i]
@@ -56,9 +70,9 @@ local function Prune(node)
 		if data.recipeInfo then
 			local name = NameOf(data.recipeInfo.relativeDifficulty)
 			local recipe = RA.RecipeDetails(data.recipeInfo.recipeID)
-			keep = (not AnyColor() or name ~= nil and Ticked()[name] == true) and RangeTicked(recipe and recipe.skill)
+			keep = (not AnyColor() or name ~= nil and Ticked()[name] == true) and RangeTicked(recipe and recipe.skill, low, high)
 		elseif data.categoryInfo then
-			keep = data.categoryInfo.categoryID == FAVORITES or Prune(child)
+			keep = data.categoryInfo.categoryID == FAVORITES or Prune(child, low, high)
 		end
 		if keep then
 			left = true
@@ -190,11 +204,17 @@ local function AddFuture(page, root)
 	local box = page.RecipeList.SearchBox
 	local search = box:HasText() and box:GetText():lower() or nil
 	local future, reach = RA.FutureRecipes(prof)
+	local low, high = NextTicked(prof)
+	local unlearned = not AnyColor() or Ticked().red == true
+	-- those above your rank only for a search or a ticked step of skill; those
+	-- of Next whatever the colours
+	local function Wanted(skill)
+		return Between(skill, low, high) or unlearned and (search or AnyRange() or skill <= reach)
+			and RangeTicked(skill, low, high)
+	end
 	local slots = TickedSlots()
 	for i, entry in ipairs(future) do
-		-- those above your rank only for a search or a ticked step of skill
-		if not recipes[entry.spell] and (search or AnyRange() or entry.skill <= reach) and RangeTicked(entry.skill)
-			and SlotTicked(slots, entry.item) then
+		if not recipes[entry.spell] and Wanted(entry.skill) and SlotTicked(slots, entry.item) then
 			local info = C_TradeSkillUI.GetRecipeInfo(entry.spell)
 			local id = info and info.name and info.categoryID
 			if id and not info.learned and (not search or info.name:lower():find(search, 1, true)) then
@@ -247,7 +267,81 @@ local function AddFavorites(page, root)
 	return back
 end
 
--- Puts recipes in with one of the two above; the list is redrawn once after
+-- Recommended (user, 2026-12-28): the recipes that raise your skill the
+-- cheapest, five of them, on top of the list under the favourites; the same
+-- recipes stay under their headings too. Orange and yellow ones, by the game's
+-- own word, by what the list says at their right (ns.NetCost, ReagentCost.lua). Whatever is filtered, as the favourites.
+local RECOMMENDED, MOST = -2, 5
+local function Best(page)
+	local C, prof = C_TradeSkillUI, SkillLine(page.professionInfo)
+	local have = prof and RA.Skills()[prof]
+	if RA.db.hideRecommended or not (have and ns.NetCost) or have.maxRank > 0 and have.rank >= have.maxRank then return {} end
+	local out, there = {}, {}
+	local function Add(info, color, future)
+		if not (info and info.name and (color == "orange" or color == "yellow")) or there[info.recipeID] or info.disabled or info.isRecraft then return end
+		there[info.recipeID] = true
+		local wait = C.GetRecipeCooldown and C.GetRecipeCooldown(info.recipeID)
+		if type(wait) == "number" and wait > 0 then return end
+		local e = ns.NetCost(info, future and (RA.RecipeDetails(info.recipeID)))
+		if not e then return end
+		e.info, e.future, e.id = info, future, info.recipeID
+		out[#out + 1] = e
+	end
+	for _, id in ipairs(C.GetAllRecipeIDs()) do
+		local info = C.GetRecipeInfo(id)
+		if info and info.learned then
+			Add(Professions.GetFirstRecipe(info), NameOf(info.relativeDifficulty))
+		end
+	end
+	for _, entry in ipairs((RA.FutureRecipes(prof))) do
+		if entry.status == "now" then
+			local info = C.GetRecipeInfo(entry.spell)
+			if info and not info.learned then Add(info, NameOf(info.relativeDifficulty), entry) end
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.by ~= b.by then return a.by < b.by end
+		return a.id < b.id
+	end)
+	for i = #out, MOST + 1, -1 do out[i] = nil end
+	return out
+end
+
+-- The section as it is to be now. Returns whether anything changed.
+local function AddRecommended(page, root)
+	local best, old, place = Best(page), nil, 1
+	for i, node in ipairs(root:GetNodes()) do
+		local data = node:GetData()
+		if data.best then old = node
+		elseif data.categoryInfo and data.categoryInfo.categoryID == FAVORITES then place = i + 1 end
+	end
+	local was = old and old:GetData().best or {}
+	local same = #was == #best
+	for i, e in ipairs(best) do same = same and was[i].id == e.id and was[i].by == e.by and was[i].what == e.what and was[i].sale == e.sale end
+	if same then return false end
+	local collapses, shut = page.GetCollapses and page:GetCollapses(), nil
+	if old then
+		shut = old:IsCollapsed()
+		root:Remove(old, true)
+	else
+		shut = collapses and collapses[RECOMMENDED]
+	end
+	if not best[1] then return true end
+	local category = { name = L.RECOMMENDED, uiOrder = 0, group = 1.5, categoryID = RECOMMENDED }
+	local heading = Put(root, { categoryInfo = category, group = 1.5, best = best }, place)
+	Put(heading, { topPadding = true, order = -1 }, 1)
+	for i, e in ipairs(best) do
+		local info = CopyTable(e.info)
+		info.favoritesInstance = "recommended"   -- told from the same recipe under its heading, as the game's favourites
+		e.info = info
+		Put(heading, { recipeInfo = info, future = e.future, bestOf = e, order = 0 }, i + 1)
+	end
+	Put(heading, { bottomPadding = true, order = 1 }, #best + 2)
+	if shut then heading:SetCollapsed(true) end
+	return true
+end
+
+-- Puts recipes in with one of those above; the list is redrawn once after
 -- it, not at each. Returns what that does, false when it fails.
 local function Quietly(add, page, provider)
 	local redraw = provider.Invalidate
@@ -260,14 +354,24 @@ end
 
 -- The recipes of every heading but the favourites' under none, in one spacing
 -- row, so they stand as far in as before. SortNode (ReagentCost.lua) puts them
--- in order. Returns whether there were any.
+-- in order. The favourites are over them already, so not again among them
+-- (user, 2026-12-28). Returns whether there were any.
 local function Flatten(_, root)
-	local rows, first = {}, nil
+	local rows, first, favorite, again = {}, nil, {}, false
+	for _, node in ipairs(root:GetNodes()) do
+		local category = node:GetData().categoryInfo
+		if category and category.categoryID == FAVORITES then
+			for _, child in ipairs(node:GetNodes()) do
+				local recipe = child:GetData().recipeInfo
+				if recipe then favorite[recipe.recipeID] = true end
+			end
+		end
+	end
 	local function Take(node)
 		for _, child in ipairs(node:GetNodes()) do
 			local data = child:GetData()
 			if data.recipeInfo then
-				rows[#rows + 1] = child
+				if favorite[data.recipeInfo.recipeID] then again = true else rows[#rows + 1] = child end
 			elseif data.categoryInfo and data.categoryInfo.categoryID == FAVORITES then
 				first = child
 			elseif data.categoryInfo then
@@ -276,9 +380,10 @@ local function Flatten(_, root)
 		end
 	end
 	Take(root)
-	if not rows[1] then return false end
+	if not (rows[1] or again) then return false end
 	wipe(root:GetNodes())
 	if first then table.insert(root:GetNodes(), first) end
+	if not rows[1] then return true end
 	local all = Put(root, { topPadding = true, flat = true, group = LEARNED }, first and 2 or 1)
 	for i, row in ipairs(rows) do
 		row.parent = all
@@ -300,9 +405,32 @@ local function Favorites(page, provider)
 	return Quietly(AddFavorites, page, provider)
 end
 
+local chosen   -- the recipe open was clicked under Recommended: its id
+local function Recommended(page, provider)
+	if page.RecipeList.SearchBox:HasText() or C_TradeSkillUI.IsRuneforging() or C_TradeSkillUI.IsTradeSkillGuild()
+		or not Professions.InLocalCraftingMode() then return false end
+	return Quietly(AddRecommended, page, provider)
+end
+-- That one marked again there, the list being new; true if it is there.
+local function KeepChosen(page)
+	local shown = chosen and page.SchematicForm:GetRecipeInfo()
+	shown = shown and Professions.GetFirstRecipe(shown) or shown
+	if not (shown and shown.recipeID == chosen) then return end
+	for _, node in ipairs(page.RecipeList.ScrollBox:GetDataProvider():GetRootNode():GetNodes()) do
+		for _, e in ipairs(node:GetData().best or {}) do
+			if e.id == chosen then
+				page.RecipeList:SelectRecipe(e.info, false)
+				return true
+			end
+		end
+	end
+	-- no longer among them: under its heading
+	page.RecipeList:SelectRecipe(shown, false)
+end
+
 -- Whether any was put in.
 local function Future(page, provider)
-	if AnyColor() and not Ticked().red or GameFilters() or C_TradeSkillUI.IsRuneforging() or C_TradeSkillUI.IsTradeSkillGuild()
+	if AnyColor() and not Ticked().red and not NextTicked(SkillLine(page.professionInfo)) or GameFilters() or C_TradeSkillUI.IsRuneforging() or C_TradeSkillUI.IsTradeSkillGuild()
 		or not Professions.InLocalCraftingMode() then return false end
 	return Quietly(AddFuture, page, provider)
 end
@@ -313,7 +441,10 @@ end
 local numbers, tints = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
 local RED = RA.STATUS_COLOR.skill
 local COLORS = { orange = DIFFICULT_DIFFICULTY_COLOR, yellow = FAIR_DIFFICULTY_COLOR, green = EASY_DIFFICULTY_COLOR }
-local SKILL, ARROW = 12, -2   -- the number's right edge; the arrow's frame, itself at its right
+local SKILL, ARROW = 16, 2   -- the number's right edge; the arrow's frame, itself at its right
+-- The numbers hidden by the tick over them (ReagentCost.lua): the arrow and the
+-- name this much to the left, in their place.
+function ns.ListShift() return RA.db.hideLevels and 20 or 0 end
 local function Tint(row)
 	local color = tints[row]
 	if not color then return end
@@ -326,7 +457,7 @@ local function Row(row, node)
 	if not (info and row.Label and row.Count and row.SkillUps and row.SetLabelFontColors) then return end
 	local number = numbers[row]
 	if not number then
-		number = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		number = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		number:SetPoint("RIGHT", row, "LEFT", SKILL, 0)
 		numbers[row] = number
 		-- more than one point at once: its count stood where our number is
@@ -344,13 +475,14 @@ local function Row(row, node)
 	local recipe = RA.RecipeDetails(info.recipeID)
 	local skill = recipe and recipe.skill or 0
 	number:SetText(skill > 0 and skill or "")
+	number:SetShown(not RA.db.hideLevels)
 	local name = NameOf(info.relativeDifficulty)
 	local color = COLORS[name]
 	tints[row] = data.future and RED or color and { color:GetRGB() } or nil
 	if tints[row] then number:SetTextColor(unpack(tints[row])) else number:SetTextColor(0.5, 0.5, 0.5) end
 	row:SetLabelFontColors(row:GetLabelColor())   -- the game's, then ours over it
 	row.SkillUps:ClearAllPoints()
-	row.SkillUps:SetPoint("LEFT", row, "LEFT", ARROW, name == "orange" and 1 or 0)
+	row.SkillUps:SetPoint("LEFT", row, "LEFT", ARROW - ns.ListShift(), name == "orange" and 1 or 0)
 	if data.future then row.SkillUps:Hide() end
 end
 
@@ -364,26 +496,30 @@ local function AfterInit(page)
 	local list = page.RecipeList
 	local provider = list.ScrollBox:GetDataProvider()
 	if not (provider and provider.GetRootNode) then return end
-	local pruned = Any()
-	local left = pruned and Prune(provider:GetRootNode())
+	local low, high
+	if info and Professions.InLocalCraftingMode() then low, high = NextTicked(SkillLine(info)) end
+	local pruned = Any() or low ~= nil
+	local left = pruned and Prune(provider:GetRootNode(), low, high)
 	local back = info and Favorites(page, provider)
 	local added = info and Future(page, provider)
 	local flat = info and Flat(page, provider)
+	local best = info and Recommended(page, provider)
 	local sorted = ns.SortList and ns.SortList(provider:GetRootNode())
-	if not (pruned or sorted or added or back or flat) then return end
+	if not (pruned or sorted or added or back or flat or best) then return end
 	provider:Invalidate()
 	if pruned then list.NoResultsText:SetShown(not left) end
-	if added or back then list.NoResultsText:Hide() end
+	if added or back or best then list.NoResultsText:Hide() end
 	-- A profession just opened shows its first recipe: the first one now. One
 	-- opened at a recipe: the list goes to where that one is now.
 	local open = info and info.openRecipeID
 	if not (changed or open) then
-		if not (added or back or flat) then return end
+		if not (added or back or flat or best) then return end
 		-- the game's list was shorter without them, and may have gone up
 		if offset and not list.SearchBox:HasText() then
 			list.ScrollBox:ScrollToOffset(offset, ScrollBoxConstants.NoScrollInterpolation)
 		end
 	end
+	if not (changed or open) and KeepChosen(page) then return end
 	-- a future one open: the game didn't find it in its list, or it is learned now
 	local shown = page.SchematicForm:GetRecipeInfo()
 	-- a favourite open that the game didn't find in its list: marked in it
@@ -398,7 +534,9 @@ local function AfterInit(page)
 	for _, node in provider:EnumerateEntireRange() do
 		local data = node:GetData()
 		local recipe = data.recipeInfo
-		if again then
+		if data.bestOf then   -- the same one is under its heading
+			recipe = nil
+		elseif again then
 			if recipe and recipe.recipeID == again then
 				if data.future then list:SelectRecipe(recipe, false) else page:SelectRecipe(recipe) end
 				return
@@ -430,14 +568,22 @@ local function Attach()
 		offset = list.ScrollBox:GetDataProvider() and list.ScrollBox:GetDerivedScrollOffset() or nil
 	end)
 	hooksecurefunc(page, "Init", AfterInit)
+	hooksecurefunc(page, "SelectRecipe", function(_, recipe)
+		chosen = recipe and recipe.favoritesInstance == "recommended" and recipe.recipeID or nil
+	end)
+	-- the prices are others now (ReagentCost.lua)
+	function ns.Recommend(provider) return page.professionInfo and Recommended(page, provider) end
+	function ns.KeepChosen() KeepChosen(page) end
 	if ScrollUtil and ScrollUtil.AddInitializedFrameCallback then
 		ScrollUtil.AddInitializedFrameCallback(list.ScrollBox, function(_, row, node) Row(row, node) end, numbers)
+		function ns.PaintLevels() list.ScrollBox:ForEachFrame(function(row, node) Row(row, node) end) end
 	end
 	-- closed: opened again, even on the same profession, it starts anew
 	hooksecurefunc(page, "Reset", function() lastProfession = nil end)
 
 	-- the game's own menu, without its "Has skill up" (user, 2026-12-26)
 	local C = C_TradeSkillUI
+	dropdown.menuMixin = ns.MenuSkin()   -- before the menu: it is made with it
 	if dropdown.SetupMenu and TRADESKILL_FILTER_HAS_SKILL_UP then
 		dropdown:SetupMenu(function(owner, root)
 			local but = setmetatable({}, { __index = function(_, key)
@@ -466,13 +612,30 @@ local function Attach()
 		Ranges()[i] = not Ranges()[i] or nil
 		Rebuild()
 	end
-	Menu.ModifyMenu("MENU_PROFESSIONS_FILTER", function(owner, root)
-		if owner ~= dropdown or C_TradeSkillUI.IsTradeSkillGuild() then return end
+	local function Ours(root)
+		if C_TradeSkillUI.IsTradeSkillGuild() then return end
 		-- each group in a submenu of its own, as the game's Slots (user, 2026-12-26)
 		-- under the game's ticks, over its submenus
 		local place = 1
 		for _, element in root:EnumerateElementDescriptions() do
 			if element:HasElements() then break end
+			place = place + 1
+		end
+		-- no submenu's (user, 2026-12-28); Flat list the last of the ticks
+		local low, high = NextRange(page.professionInfo and SkillLine(page.professionInfo))
+		if low then
+			root:Insert(MenuUtil.CreateCheckbox(L.FILTER_NEXT:format(low, high), function() return RA.db.skillNext == true end, function()
+				RA.db.skillNext = not RA.db.skillNext
+				Rebuild()
+			end), place)
+			place = place + 1
+		end
+		-- no prices without Auctionator, so none to recommend
+		if ns.ListPrice and ns.ListPrice() then
+			root:Insert(MenuUtil.CreateCheckbox(L.RECOMMENDED, function() return not RA.db.hideRecommended end, function()
+				RA.db.hideRecommended = not RA.db.hideRecommended or nil
+				Rebuild()
+			end), place)   -- as Flat list: no filter
 			place = place + 1
 		end
 		root:Insert(MenuUtil.CreateCheckbox(L.FLAT_LIST, function() return RA.db.flatList == true end, function()
@@ -497,15 +660,21 @@ local function Attach()
 			listed:CreateRadio(L.LIST_PRICES[what], function(key) return ns.ListPrice() == key end,
 				function(key) ns.ListPrice(key) end, what)
 		end
+	end
+	Menu.ModifyMenu("MENU_PROFESSIONS_FILTER", function(owner, root)
+		if owner ~= dropdown then return end
+		Ours(root)
+		ns.DressMenu(root)   -- in our look, as the map's
 	end)
 
-	-- the red cross on the Filter button: there with a colour or a skill ticked,
-	-- and it clears them too
+	-- the red cross on the Filter button: there with a colour or a skill ticked or
+	-- Next not, and it puts them back as they are at first: Next alone
 	hooksecurefunc(dropdown, "ValidateResetState", function(self)
-		if Any() then self.ResetButton:Show() end
+		if Any() or not RA.db.skillNext then self.ResetButton:Show() end
 	end)
 	dropdown.ResetButton:HookScript("OnClick", function()
-		if not Any() then return end
+		if not Any() and RA.db.skillNext then return end
+		RA.db.skillNext = true
 		wipe(Ticked())
 		wipe(Ranges())
 		Rebuild()
@@ -517,6 +686,8 @@ end
 RA.OnChange(function(event)
 	if event ~= "PLAYER_LOGIN" then return end
 	if type(RA.db.skillColors) ~= "table" then RA.db.skillColors = {} end
+	if RA.db.skillNext == nil then RA.db.skillNext = true end   -- ticked at first (user, 2026-12-28); false: unticked
+	RA.db.skillMine = nil   -- "Up to mine", a tick no longer there
 	if type(RA.db.skillRanges) ~= "table" then RA.db.skillRanges = {} end
 	-- the game loads its window when it is first opened; a client with the
 	-- old window never does

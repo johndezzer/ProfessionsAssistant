@@ -34,7 +34,7 @@ long after you could have used it.
 
 **How it's solved:** the minimap button (or a key you bind) opens a window
 with a tile for each of your professions on top: your skill and how many
-recipes you can learn now and later. Below, two ways to look:
+recipes you can learn now and later (these not in Farm and Craft). Below, two ways to look:
 
 - **Recipes tab.** The chosen profession's recipes from the lowest skill
   up, sold by vendors or taught by trainers, each with its cost and the
@@ -42,6 +42,8 @@ recipes you can learn now and later. Below, two ways to look:
   every zone that has it and who sells or teaches it there, your continent
   first. The cost is the trainer's fee, or the price you saw at a vendor
   (remembered for all your characters), an estimate until you've seen it.
+  To craft is what one craft costs, the same sum as in the profession window
+  (needs Auctionator); a dash: a reagent has no known price.
 - **Ranks ahead.** On top of the Recipes tab: Journeyman, Expert, Artisan,
   the skill each needs, and every trainer who gives it: where and how far,
   the nearest first, the other continent's too. No more hitting the skill cap
@@ -63,9 +65,42 @@ until you click it, lists the profession's recipes that drop. Click one for
 the zones it drops in and the mobs there: their levels, the drop chance, the
 nearest spawn. Click a zone or a mob for a waypoint.
 
+Of the parts in the Recipes tab (Trainer, Recipe, Quest, Drop) one is open at a
+time: click another's head to open that one instead.
+
 Some recipes come only from a quest. A Quest part, folded too, lists them:
 the quest, who gives it, where, and how far. Click one for a waypoint to the
 quest giver.
+
+### Recipes on the world map
+
+**The problem:** you fly past a vendor with a recipe you don't have, and never
+know.
+
+**How it's solved:** the Professions Assistant button above the map, left of the
+game's own filter. Its menu has your professions (ticked), then the ones
+you don't have, and under Show what to put on the map: Vendors, Trainers, Quests
+and Drops, none at first. A green mark: something to learn now; a red one: not
+yet. Only recipes you don't know count.
+
+- Hover a point for its recipes, the skill they need and what they cost. Click
+  a vendor or a trainer for a waypoint, a quest for its page in Quest Assistant
+  (without it, a waypoint to who gives it).
+- Drops: ticked, it shows the zone the map is on. Or pick a zone in the list under
+  it: by continent, from low levels to high, the levels coloured by how hard they
+  are at yours, the other side's cities left out; a click on a column's name sorts
+  by it, again the other way round. The numbers are how many recipes drop there
+  that you can learn now (green) and later (red). Each kind of mob has one point where most of them stand; hover it for the
+  recipes, their chance and all its places in the zone.
+- On a continent, points that would lie on one another are one: hover it for each
+  of them in turn with its own recipes, click it for their zone's map.
+- **NPCs,** a button at the right of the full-screen map: a list of everyone on
+  it, by zone, one zone open at a time, each with the recipes, the skill they need
+  and what they cost. Point at a line and its point lights up on the map, at a
+  zone's name and all of the zone's do; click an NPC for a waypoint. It follows the
+  ticks in the button's menu; with none, it ticks Vendors and Trainers. On a map
+  with nobody on it there is only the button, pale.
+- The red cross on the button puts it all back.
 
 ### Where reagents come from
 
@@ -79,6 +114,7 @@ If a profession makes it: which one, the skill it needs, and its reagents, how
 many of each and what one costs (the prices need Auctionator).
 Hover a mob and what it drops is at the bottom of its tooltip: the
 profession drops, and under them its other drops.
+A gem's tooltip has its chance from that vein.
 Hover a herb or a vein and its tooltip shows what one herb or ore brings at a
 vendor and on the auction.
 **Alt-click** the item for a waypoint, and dots on the map at every place
@@ -95,24 +131,64 @@ or whether a craft makes gold or loses it.
 - **Farm tab.** For your gathering professions: the reagents you can get
   in a zone, with their auction price, whether the price is moving (with
   Auction House Assistant), how many you have and the mobs that drop them.
+  The list stands in two halves side by side where the window is wide enough.
 - **Craft tab.** Your learned recipes (open your profession window once so
   it knows them) with what one costs to make (the
   reagents at auction price, or at the vendor's when a vendor always has
-  them), what it sells for after the auction house's 5% cut, and the
-  profit. The best ones first.
-- **In the profession window.** Right of the reagents a table: the price of
+  them), and what one of it sells for: the lowest price on the auction house and
+  the median, each with how many are on sale at that price (with Auction House
+  Assistant; without it only the lowest; a dash: not known yet). Each price has
+  its own profit after it, for all the craft makes, less the auction house's 5%
+  cut. The recipes stand in parts: Learned, then as in the Recipes tab and with the same
+  counts Recipe, Quest and Drop, and Other for the rest; one part is open at a time, a
+  click on a head opens it. In each the best ones by the lowest price come first. An
+  enchant makes nothing to sell: it has only its cost. With the
+  auction house open their medians are looked for one after another, from the top; the
+  window's head shows how many are done, then when they are from.
+- **Unlearned.** A tick right of the search, in these two tabs, adds the recipes you don't know
+  yet. Craft lists them with the skill each needs (green: learn it now) and what they
+  would bring; Farm lists the reagents they take that mobs drop, for every
+  profession you have.
+- **An item's own window.** Ctrl-click an item: how it is made, with what its
+  reagents cost and how many you have, and every recipe it goes into, with
+  Craft's columns: cost, prices, profit, trend and how many you have.
+  Each profession shows the ten most profitable; the mouse wheel over them
+  brings the rest.
+- **In the profession window.** It is dragged by its head and stays where you put it; a
+  right click there puts it back in the game's place. Right of the reagents a table: the price of
   one and the total for all the craft takes, at the vendor's price or the
-  auction's. Under it the sum, in place of Auctionator's To Craft line. A
+  auction's. Under them the sum, in place of Auctionator's To Craft line. A
   dash: no price known, and the sum leaves it out. Five or more
-  reagents stand in one column too, the table beside them. Under the
-  name of what you make: what a vendor pays for it, its auction price, and
-  when Auctionator last scanned the whole auction house.
+  reagents stand in one column too, the table beside them. Under
+  that sum: what a vendor pays for what you make and its lowest auction price (the
+  median too, with Auction House Assistant; a dash: not known yet), how many are on
+  sale at each, with the profit of each (the auction house's 5% cut taken off): green a
+  gain, red a loss. Over the reagents, at the right: when Auctionator last scanned
+  the whole auction house.
   In the list on the left, each recipe has the cost of one craft at its
   right, the same sum. Price in the Filter menu can show instead what is left when you
   sell what you made, to a vendor or on the auction house after its 5% cut:
   green a gain, red a loss. Under each heading they go by the skill they need,
   the highest first, the cheapest or most profitable first of the same skill, and the headings by
-  the cheapest recipe in each. Unknown prices last.
+  the cheapest recipe in each. Unknown prices last. The two ticks over the
+  list, Level and Price, hide the skill or the prices and give the names
+  their room. A click on the words Level, Name and Price sorts the list by
+  that column, another click the other way round.
+  The window has the look of my other windows, dark blue with bronze and
+  gold frames, and is wider than the game's: whole names in the list, all the
+  prices on the recipe's page. Its buttons work as they always did.
+
+### One key to craft and enchant
+
+**The problem:** levelling Enchanting on the same bracers takes two clicks
+for every enchant, Enchant and then Yes to replace the last one.
+
+**How it's solved:** the small button left of Enchant (Create in the other
+professions) takes a key: click it, then press the key; a right click removes
+it. The key presses Enchant, and pressed again, Yes. It says Yes only
+where an enchant is replaced with the same one. It works while the profession
+window is open and you are out of combat, and changes nothing in the game's key
+bindings.
 
 ### What still raises your skill
 
@@ -124,8 +200,18 @@ game's skill-up arrow, all in the colour of its chance of a skill-up: orange is 
 none. Color in the window's own Filter menu has Orange, Yellow and Green (in place of
 "Has skill up"): tick the ones you want to see. With none ticked, all are
 there. Skill does the same by the skill a recipe needs, in steps of 50, those
-above your rank too. Flat list shows them all by that skill, without the
-headings. Your favorites stay at the top whatever is filtered.
+above your rank too. Next, a tick in the menu itself, shows the step of
+50 you are in (150-200 at 171, 200-250 from 200 on), the
+recipes you haven't learned too, whatever is ticked in Color. It is ticked
+at first; the red cross on Filter puts everything back to that. Flat list shows
+them all by that skill, without the headings. Your favorites stay at the top whatever is filtered.
+
+Under them, Recommended has the five best orange and yellow recipes (with
+Auctionator), by what Price in the Filter menu shows: the cheapest to craft, or
+the most profitable at a vendor or on the auction. Recipes you can learn now are among them
+if the game says they are orange or yellow; what the recipe itself costs is not
+in the sum. Point at one to see the reckoning and that price. Recommended in the Filter menu turns the
+section off and on.
 
 ### What you will learn next
 
@@ -134,7 +220,7 @@ next, what it takes and where to get it, you look up elsewhere.
 
 **How it's solved:** the recipes you don't know yet are in the same list,
 red, among the others and sorted as they are, up to the skill your rank
-allows; search finds those above it too. Red in the Filter menu shows only
+allows; search finds those above it too. Unlearned under Color in the Filter menu shows only
 them. Click one: its reagents and prices as for any other. Under the reagents
 of every recipe, known or not, are the nearest three places to get it: from
 whom, at what price or chance, and in which zone. A click on a place: a waypoint
@@ -165,7 +251,7 @@ and ore (`GatherNodes.lua`) and which mobs drop each cloth (`ClothMobs.lua`).
 Thank you!
 
 The drops of WoW Forever's mobs and their chances (`Data/Drops.lua`, trade
-goods and recipes) are from **[forever-db](https://github.com/Woulve/forever-db)**, the ForeverDB addon by
+goods and recipes, and what veins and herbs give now and then) are from **[forever-db](https://github.com/Woulve/forever-db)**, the ForeverDB addon by
 **Fatedfr** (https://github.com/Woulve/forever-db), GPL v3. It merges the
 Drop Tables contributors' WoW Forever loot counts (CC BY-SA 4.0), QuestieDB,
 VMaNGOS, cMaNGOS, pfQuest and AllTheThings; their licences are in

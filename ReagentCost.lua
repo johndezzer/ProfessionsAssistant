@@ -1,11 +1,12 @@
 -- Professions Assistant: prices in the profession window (user, 2026-12-26).
 -- Right of the reagents a table, its borders back for a try (BORDERS), what
 -- each adds to the cost of a craft: one's price and that of all it takes (how
--- many, the game says beside its name: user, 2026-12-26), and at the foot the
+-- many, the game says beside its name: user, 2026-12-26), and under them the
 -- sum. Priced by Auctionator's To Craft rule, whose line it replaces. No price
--- known (To Craft counts it as nothing): grey dashes. Under the name of what
--- is made: what a vendor pays for one, and the auction's prices, as the item's
--- tooltip has them; and when the auction house was last scanned. In the list
+-- known (To Craft counts it as nothing): grey dashes. Under the icon of what
+-- is made: what a vendor pays for it, and the auction's prices, as the item's
+-- tooltip has them, each with its profit; and when the auction house was last
+-- scanned. In the list
 -- of recipes, at the right of each: what one craft costs, the same sum, or
 -- what it brings (the Filter menu's choice); by the skill they need (sorted
 -- from SkillFilter.lua, each time the game has built its list). Under a
@@ -15,7 +16,8 @@ local RA, L = ns.RA, ns.L
 
 local CALLER = "ProfessionsAssistant"
 local DASH = "|cff808080-|r"
-local SMALL, HEAD = "GameFontHighlightSmall", "GameFontNormalSmall"
+-- one size with our windows, the heads larger (user, 2026-12-28)
+local ROW, HEAD = "GameFontHighlight", "GameFontNormal"   -- HEAD: made one by ns.Look.Big
 
 local function Api() return Auctionator and Auctionator.API and Auctionator.API.v1 end
 
@@ -25,6 +27,12 @@ local function Money(copper)
 	local U = Auctionator.Utilities
 	if U and U.CreatePaddedMoneyString then return U.CreatePaddedMoneyString(copper) end
 	return GetMoneyString(copper, true)
+end
+
+-- What is left of a price when the cost is paid: a loss always with its minus.
+local function Signed(value, plus)
+	local loss = value <= -0.5
+	return (loss and "-" or value >= 0.5 and plus or "") .. Money(math.abs(value))
 end
 
 -- To Craft's rule (Auctionator, CraftingInfo): what a vendor asks, if one is
@@ -74,6 +82,7 @@ local function Cells(form)
 		if not cell then
 			cell = form:CreateFontString(nil, "ARTWORK", font)
 			cell:SetWordWrap(false)
+			if font == HEAD then ns.Look.Big(cell):SetTextColor(1, 0.80, 0.39) end
 			all[key] = cell
 		end
 		cell:SetTextScale(1)
@@ -91,12 +100,12 @@ local ROWS = 4
 local RIGHT = 321              -- the table's right edge, from a reagent row's left one
 local NAME, NAME_W = 46, 108   -- a reagent's name in its row: from, and how wide the game has it
 local PAD = 5                  -- from a column's edge to its text
-local FOOT_H = 20
 local OVER = 2.5               -- the game's reagent rows overlap by twice this
 local BETWEEN = 16             -- between the table's two columns
-local GAP = 8                  -- between the prices under the name
 local PLACES = 3               -- where to get it: so many places,
-local PLACE_H, UNDER = 17, 10  -- a row of them; over the line and under it
+local PLACE_H, UNDER = 20, 10  -- a row of them; over the line and under it
+local GAP = 2 * UNDER          -- between the page's blocks, all of them (user, 2026-12-28)
+local BAND_AT = 20 + OVER - PLACE_H  -- the reagents' table: its top under the top of the game's frame for them
 local BUTTON_H = 22            -- Auctionator's Search button, with the space over it
 
 -- Auctionator's To Craft line: gone when the table says the sum, else as
@@ -114,6 +123,7 @@ local function Read(frame)
 	return table.concat(lines, "\n")
 end
 local summed         -- the table shown has the sum
+local madeBox        -- what it sells for: its frame (Made)
 local box            -- the table's frame
 -- What the game has under the reagents, an enchantment's item: its frame.
 local function Extra(form)
@@ -169,7 +179,16 @@ local function Sum(form)
 		local schematic = C_TradeSkillUI.GetRecipeSchematic(form:GetRecipeInfo().recipeID, false, form:GetCurrentRecipeLevel())
 		return Auctionator.CraftingInfo.CalculateCraftCost(schematic, form:GetTransaction())
 	end)
-	return ok and type(cost) == "number" and Money(cost) or nil
+	return ok and type(cost) == "number" and cost or nil
+end
+-- Whether all its reagents have a price: else the sum is too low to reckon with.
+local function Known(api, form)
+	local slots = form.reagentSlots and form:GetSlotsByReagentType(Enum.CraftingReagentType.Basic)
+	for _, slot in ipairs(slots or {}) do
+		local schematic = slot:GetReagentSlotSchematic()
+		if schematic and (schematic.quantityRequired or 0) > 0 and not SlotPrice(api, slot, schematic) then return false end
+	end
+	return slots ~= nil and slots[1] ~= nil
 end
 
 -- All the reagents in one column, the table right of them (user, 2026-12-26:
@@ -180,26 +199,35 @@ local MANY, LEAST = 0.8, 0.6
 local ROOM = 318               -- from the first row to Track Recipe, as a rule
 local size = 1                 -- the rows'
 local lowest                   -- the first column's last row
+local foot = 0                 -- how high the sum under them is
 local free                     -- how high the places to get it can be, with their line
 local sized = setmetatable({}, { __mode = "k" })
 local function Arrange(form, slots)
-	size, lowest, free = 1, nil, nil
+	size, lowest, free, foot = 1, nil, nil, 0
 	local info = form:GetRecipeInfo()
 	local n = slots and #slots or 0
 	if n == 0 or not info then return end
 	local movable = Api() and not info.isRecraft and form.Reagents
 		and not (form.salvageSlot and form.salvageSlot:IsShown())
 	lowest = slots[movable and n or math.min(ROWS, n)]
+	if Api() and lowest == slots[n] then foot = PLACE_H end
+	local function Under()   -- what the game has under them
+		if not form.OptionalReagents then return end
+		form.OptionalReagents:ClearAllPoints()
+		form.OptionalReagents:SetPoint("TOPLEFT", lowest, "BOTTOMLEFT", -1, OVER * size - foot - GAP + 5)   -- 5: to its letters
+	end
 
 	local track, from = form.TrackRecipeCheckbox, form.Reagents and form.Reagents:GetTop()
 	local to = track and track:IsShown() and track:GetTop()
 	local room = from and to and from - 20 - to or ROOM
 	local extra, craft = Extra(form), AuctionatorCraftingInfoProfessionsFrame
-	room = room - 2 * OVER - (extra and 20 + extra:GetHeight() or FOOT_H - OVER)
+	if madeBox and madeBox:IsShown() then room = room - GAP - madeBox:GetHeight() end
+	room = room - foot - 2 * OVER - (extra and GAP - BAND_AT - OVER + extra:GetHeight() or -OVER)
 	if not extra and craft and craft.SearchButton and craft:IsShown() and craft.SearchButton:IsShown() then room = room - BUTTON_H end
 	local pitch = slots[1]:GetHeight() - 2 * OVER
 	if not movable then
 		free = room - math.min(ROWS, n) * pitch
+		if foot > 0 then Under() end
 		return
 	end
 
@@ -219,16 +247,9 @@ local function Arrange(form, slots)
 		end
 		slot:SetScale(size)
 		slot:ClearAllPoints()
-		slot:SetPoint("TOPLEFT", form.Reagents, "TOPLEFT", 1 / size, -20 / size - (i - 1) * pitch)
+		slot:SetPoint("TOPLEFT", form.Reagents, "TOPLEFT", 1 / size, -(20 + OVER * (1 - size)) / size - (i - 1) * pitch)
 	end
-	if form.OptionalReagents then
-		form.OptionalReagents:ClearAllPoints()
-		if n > ROWS or size < 1 then
-			form.OptionalReagents:SetPoint("TOPLEFT", lowest, "BOTTOMLEFT", -1, -20)
-		else   -- the game's own place
-			form.OptionalReagents:SetPoint("TOPLEFT", form.Reagents, "BOTTOMLEFT", 0, -20)
-		end
-	end
+	Under()
 end
 
 -- Behind the page's tables, barely darker than it (user, 2026-12-26).
@@ -240,7 +261,7 @@ local function Shade(frame)
 end
 local function Rule(frame)   -- a thin line across
 	local line = frame:CreateTexture(nil, "BORDER")
-	line:SetColorTexture(0.5, 0.4, 0.22)
+	line:SetColorTexture(0.12, 0.22, 0.25)
 	PixelUtil.SetHeight(line, 1, 1)
 	return line
 end
@@ -282,98 +303,6 @@ local function Borders(frame)
 	return grid
 end
 
-local costCell, hideCosts, costLines
-local function Box(form)
-	box = CreateFrame("Frame", nil, form)
-	box:Hide()
-	costCell, hideCosts = Cells(box)
-	costLines = Borders(box)
-	Shade(box):SetAllPoints()
-	local line = Rule(box)   -- over the sum
-	line:SetPoint("BOTTOMLEFT", 0, FOOT_H)
-	line:SetPoint("BOTTOMRIGHT", 0, FOOT_H)
-end
-
-local function Table(form)
-	if not box then Box(form) end
-	box:Hide()
-	local api = Api()
-	if not (api and form.reagentSlots and form:GetRecipeInfo()) then return end
-	local slots = form:GetSlotsByReagentType(Enum.CraftingReagentType.Basic)
-	if not slots or #slots == 0 or lowest ~= slots[#slots] then return end
-	local OVER = OVER * size
-
-	hideCosts()
-	costLines.Clear()
-	local first, last = slots[1], slots[#slots]
-	local rows, known = {}, nil   -- no names over the columns (user, 2026-12-26)
-	for i, slot in ipairs(slots) do
-		local schematic = slot:GetReagentSlotSchematic()
-		local need = schematic and schematic.quantityRequired or 0
-		if need > 0 then
-			local one = SlotPrice(api, slot, schematic)
-			known = known or one
-			rows[#rows + 1] = {
-				costCell(i, 1, SMALL, one and Money(one) or DASH),
-				costCell(i, 2, SMALL, one and Money(one * need) or DASH),
-				to = slot, point = "LEFT", y = 0,
-			}
-		end
-	end
-	if #rows == 0 then return end
-	local sum = Sum(form)
-	rows[#rows + 1] = { costCell(99, 1, HEAD, L.SCOL_TOTAL), costCell(99, 2, SMALL, known and sum or DASH),
-		to = last, point = "BOTTOMLEFT", y = OVER - FOOT_H / 2, foot = true }
-
-	-- each column as wide as its prices, side by side at the table's right; words
-	-- at the table's left. Never made smaller, so that the words are the same with
-	-- every recipe (user, 2026-12-26): it grows to the left instead, and names it
-	-- would run into get narrower.
-	local wide, long = { 0, 0 }, 0
-	for _, row in ipairs(rows) do
-		local one, all = row[1]:GetStringWidth(), row[2]:GetStringWidth()
-		if row.foot then
-			long = math.max(long, one + BETWEEN + all)
-		else
-			wide[1] = math.max(wide[1], one)
-		end
-		wide[2] = math.max(wide[2], all)
-	end
-	long = math.max(long, wide[1] + BETWEEN + wide[2])
-	local left = RIGHT - 2 * PAD - long
-	for _, row in ipairs(rows) do
-		if row.foot then
-			row[1]:SetPoint("LEFT", row.to, row.point, left + PAD, row.y)
-		else
-			row[1]:SetPoint("RIGHT", row.to, row.point, RIGHT - PAD - wide[2] - BETWEEN, row.y)
-		end
-		row[2]:SetPoint("RIGHT", row.to, row.point, RIGHT - PAD, row.y)
-	end
-	for _, slot in ipairs(slots) do
-		slot.Name:SetWidth(math.min(NAME_W, left / size - NAME - (BORDERS and 3 or 0)))
-	end
-
-	box:ClearAllPoints()
-	box:SetPoint("TOPLEFT", first, "TOPLEFT", left, -OVER)
-	box:SetPoint("BOTTOMRIGHT", last, "BOTTOMLEFT", RIGHT, OVER - FOOT_H)
-	for _, slot in ipairs(slots) do costLines.Across(slot, "TOPLEFT", left, RIGHT, -OVER) end
-	costLines.Across(last, "BOTTOMLEFT", left, RIGHT, OVER - FOOT_H)
-	-- from the table's own left edge, not the reagents'
-	costLines.Down(0, 0, 0)
-	costLines.Down(RIGHT - PAD - wide[2] - BETWEEN / 2 - left, 0, FOOT_H)   -- not through the sum
-	costLines.Down(RIGHT - left, 0, 0)
-	box:Show()
-	summed = sum ~= nil
-end
-
-local function Costs(form)
-	summed = false
-	Arrange(form, form.reagentSlots and form:GetSlotsByReagentType(Enum.CraftingReagentType.Basic))
-	Table(form)
-	local frame = CraftFrame()
-	if frame then ToCraft(frame) end
-end
-
 -- What is made: the vendor's price; the auction's lowest, then the median.
 -- With Auction House Assistant the two are of your last look in its Sell,
 -- each less 1 copper, as in its tooltips; without it, or never looked at
@@ -385,16 +314,16 @@ local function Prices(api, link)
 	local vendor = info[11]
 	if not (type(vendor) == "number" and vendor > 0) then vendor = nil end
 	if U and U.IsBound and U.IsBound(info) then return vendor end
-	local ours, ok, median, low = AuctionHouseAssistant_Price ~= nil, nil, nil, nil
-	if ours then ok, median, low = pcall(AuctionHouseAssistant_Price, nil, link) end
-	if not ok then median, low = nil, nil end
+	local ours, ok, median, low, _, nLow, nMedian = AuctionHouseAssistant_Price ~= nil, nil, nil, nil, nil, nil, nil
+	if ours then ok, median, low, _, nLow, nMedian = pcall(AuctionHouseAssistant_Price, nil, link) end
+	if not ok then median, low, nLow, nMedian = nil, nil, nil, nil end
 	if not low then
 		local okA, scanned = pcall(api.GetAuctionPriceByItemLink, CALLER, link)
 		if okA and type(scanned) == "number" and scanned > 0 then
 			low = ours and math.max(1, scanned - 1) or scanned
 		end
 	end
-	return vendor, low, median
+	return vendor, low, median, nLow, nMedian   -- how many are on sale at each
 end
 
 local function Word(key, english)
@@ -402,92 +331,309 @@ local function Word(key, english)
 	return apply and apply(key) or english
 end
 
--- A recipe with a cooldown (user, 2026-12-27: Mooncloth): the game's line
--- "Cooldown remaining" stands under what it requires, where the prices go,
--- and the description is tied under that line (TOPLEFT to its BOTTOMLEFT,
--- 0, -9). Then the prices go under the cooldown, and the description down
--- by their height; back as it was without them.
-local descAt
-local function Description(form, down)
-	local d, c = form.Description, form.Cooldown
-	if not (d and c and d.GetPoint) then return end
-	-- without a cooldown the game ties it to something else: left alone
+-- The recipe's description and, hanging under it, the rest: as far under the icon
+-- as the page's tables are from each other.
+-- bottom: the icon's, or of the words beside it; nil: back where the game has it.
+local descAt   -- the game's place for it, and how far down ours was
+local function Description(form, bottom)
+	local d = form.Description
+	if not (d and d.GetPoint) then return end
 	local p, r, rp, x, y = d:GetPoint(1)
-	if r ~= c then return end
-	descAt = descAt or { p, rp, x or 0, y or 0 }
-	d:ClearAllPoints()
-	d:SetPoint(descAt[1], c, descAt[2], descAt[3], descAt[4] - (down or 0))
+	if not p then return end
+	x, y = x or 0, y or 0
+	-- not where we left it: the game has placed it anew
+	if not (descAt and descAt.r == r and math.abs(y - descAt.ours) < 0.01) then
+		descAt = { p = p, r = r, rp = rp, x = x, y = y, ours = y }
+	end
+	local at = descAt
+	local function Put(down)
+		at.ours = at.y - down
+		d:ClearAllPoints()
+		d:SetPoint(at.p, at.r, at.rp, at.x, at.ours)
+	end
+	if at.ours ~= at.y then Put(0) end
+	local top = d:GetTop()
+	if not (top and bottom) then return end
+	local words = (d:GetText() or "") ~= ""
+	local button = form.RecipeSourceButton and form.RecipeSourceButton:IsShown() and form.RecipeSourceButton
+		or form.FirstCraftBonus and form.FirstCraftBonus:IsShown() and form.FirstCraftBonus
+	local reagents = form.Reagents and form.Reagents:IsShown() and form.Reagents
+	-- without a text it is one line of nothing: what comes under it counts
+	if not words then
+		local at = button and button:GetTop()
+		if at then top = at - 2   -- its letters
+		elseif reagents and reagents:GetTop() then top = reagents:GetTop() - BAND_AT end
+	end
+	Put(top - bottom + GAP)
+	-- the reagents as far from the words or the button
+	if reagents and (words or button) and select(2, reagents:GetPoint(1)) == d then
+		local low, from = button and button:GetBottom(), d:GetBottom()
+		reagents:ClearAllPoints()
+		reagents:SetPoint("TOPLEFT", d, "BOTTOMLEFT", 0, (low and from and low + 2 - from or 0) - GAP + BAND_AT)
+	end
 end
 local function CooldownShown(form)
 	local c = form.Cooldown
 	return c and c:IsShown() and (c:GetText() or "") ~= "" and c or nil
 end
 
-local madeCell, hideMade, madeBox, madeLines
+-- What selling it brings, under the reagents (user, 2026-12-28): to a vendor, on
+-- the auction; all that one craft makes. The two columns are the reagents' own
+-- (Table): the price, then what is left of it when their Total is paid, the
+-- auction house's 5% taken (user, 2026-12-28: the price before the profit).
+local AH_CUT = 0.95
+local Takes          -- below
+local madeCell, hideMade, madeLines
+local madeRows
+local iconDown       -- how far under the icon its ring or the words beside it reach
+-- one, all: how wide the two columns are
+local function PlaceMade(one, all)
+	local mid = RIGHT - PAD - all - BETWEEN / 2
+	local left = RIGHT - 2 * PAD - one - BETWEEN - all
+	madeLines.Clear()
+	for r, row in ipairs(madeRows) do
+		local y = -(r - 0.5) * PLACE_H
+		row[1]:SetPoint("LEFT", madeBox, "TOPLEFT", PAD, y)
+		row[2]:SetPoint("RIGHT", madeBox, "TOPLEFT", RIGHT - PAD - all - BETWEEN, y)
+		row[3]:SetPoint("RIGHT", madeBox, "TOPLEFT", RIGHT - PAD, y)
+		-- which price
+		if row.at then row.at:SetPoint("LEFT", madeBox, "TOPLEFT", PAD + row[1]:GetStringWidth() + 6, y) end
+	end
+	for r = 0, #madeRows do madeLines.Across(madeBox, "TOPLEFT", 0, RIGHT, -r * PLACE_H) end
+	for _, x in ipairs({ 0, left, mid, RIGHT }) do madeLines.Down(x, 0, 0) end
+end
 local function Made(form)
 	if not madeCell then
-		madeCell, hideMade = Cells(form)
 		madeBox = CreateFrame("Frame", nil, form)
+		ns.madeBox = madeBox
+		madeCell, hideMade = Cells(madeBox)
 		madeLines = Borders(madeBox)
+		Shade(madeBox):SetAllPoints()
+		local band = madeBox:CreateTexture(nil, "BACKGROUND", nil, 1)
+		band:SetColorTexture(0.060, 0.125, 0.160, 1)
+		band:SetPoint("TOPLEFT")
+		band:SetPoint("TOPRIGHT")
+		band:SetHeight(PLACE_H)
 	end
 	hideMade()
 	madeLines.Clear()
-	pcall(Description, form, 0)
+	madeBox:Hide()
+	iconDown = nil
+	pcall(Description, form)
 	local api = Api()
 	if not (api and form.transaction and form:GetRecipeInfo() and form.OutputText:IsShown()) then return end
-	local made = C_TradeSkillUI.GetRecipeOutputItemData(form.transaction:GetRecipeID(),
+	local recipe = form.transaction:GetRecipeID()
+	local made = C_TradeSkillUI.GetRecipeOutputItemData(recipe,
 		form.transaction:CreateCraftingReagentInfoTbl(), form.transaction:GetAllocationItemGUID())
-	local vendor, low, median
-	if made and made.hyperlink then vendor, low, median = Prices(api, made.hyperlink) end
-
-	local rows = {}
-	if vendor then
-		rows[1] = { madeCell(1, 1, HEAD, Word("VENDOR", "Vendor")), madeCell(1, 2, SMALL, Money(vendor)) }
-	end
-	if low or median then
-		rows[#rows + 1] = { madeCell(2, 1, HEAD, Word("AUCTION", "Auction")), madeCell(2, 2, SMALL, low and Money(low) or DASH),
-			median and madeCell(2, 3, SMALL, Money(median)) or nil }
-	end
-	local wide = { 0, 0, 0 }
-	for _, row in ipairs(rows) do
-		for c, cell in pairs(row) do wide[c] = math.max(wide[c], cell:GetStringWidth()) end
-	end
-	-- the prices' age, the last row (user, 2026-12-26): its time from the
-	-- prices' left, wider than they are
-	local scan = LastScan()
-	if scan then
-		local word, time = madeCell(3, 1, HEAD, L.LAST_SCAN), madeCell(3, 2, SMALL, scan)
-		wide[1] = math.max(wide[1], word:GetStringWidth())
-		rows[#rows + 1] = { word, time, scan = true }
-	end
-	if #rows == 0 then return end
-	-- under what the recipe requires (an anvil), when it says so there; under
-	-- its cooldown, when it has one
-	local cooldown = CooldownShown(form)
-	local above = cooldown or (form.RequiredTools:IsShown() and form.RequiredTools) or form.OutputText
-	-- with borders the rows are a little higher, the texts in from the lines
-	local high, pad, gap = 14, 0, GAP
-	if BORDERS then high, pad, gap = 16, PAD, 2 * PAD end
-	if cooldown then pcall(Description, form, 4 + #rows * high) end
-	local two = pad + wide[1] + gap   -- where the prices start
-	local right = two + wide[2] + (wide[3] > 0 and GAP + wide[3] or 0)
-	for i, row in ipairs(rows) do
-		local y = -4 - (i - 0.5) * high
-		row[1]:SetPoint("LEFT", above, "BOTTOMLEFT", pad, y)
-		if row.scan then
-			row[2]:SetPoint("LEFT", above, "BOTTOMLEFT", two, y)
-			right = math.max(right, two + row[2]:GetStringWidth())
-		else
-			row[2]:SetPoint("RIGHT", above, "BOTTOMLEFT", two + wide[2], y)
+	local vendor, low, median, nLow, nMedian
+	if made and made.hyperlink then
+		vendor, low, median, nLow, nMedian = Prices(api, made.hyperlink)
+		-- its median, looked for before all others while the auction house is open
+		local id = tonumber(made.hyperlink:match("item:(%d+)"))
+		if id and AuctionHouseAssistant_Search then
+			AuctionHouseAssistant_Search({ id }, function() return form:IsVisible() end, true)
 		end
-		if row[3] then row[3]:SetPoint("RIGHT", above, "BOTTOMLEFT", two + wide[2] + GAP + wide[3], y) end
 	end
-	right = right + pad
+	local cost = Known(api, form) and Sum(form) or nil
+	local slots = Takes(recipe)
+	local count = slots and slots.made or 1
+
+	madeRows = { { madeCell(1, 1, HEAD, L.SALE), madeCell(1, 2, HEAD, L.FCOL_PRICE), madeCell(1, 3, HEAD, L.CCOL_PROFIT) } }
+	local function Row(name, price, part, note)
+		local r = #madeRows + 1
+		local left = price and cost and price * count * part - cost
+		local profit = madeCell(r, 3, ROW, left and Signed(left, "+") or DASH)
+		if not left then profit:SetTextColor(1, 1, 1)
+		elseif left < 0 then profit:SetTextColor(1, 0.4, 0.4)
+		else profit:SetTextColor(0.25, 1, 0.25) end
+		madeRows[r] = { madeCell(r, 1, ROW, name .. (count ~= 1 and (" x%g"):format(count) or "")),
+			madeCell(r, 2, ROW, price and Money(price * count) or DASH), profit,
+			at = note and madeCell(r, 4, "GameFontDisableSmall", note) }
+	end
+	if vendor then Row(Word("VENDOR", "Vendor"), vendor, 1) end
+	local auction = Word("AUCTION", "Auction")
+	local function At(word, n) return n and word .. " \195\151" .. n or word end
+	if low then Row(auction, low, AH_CUT, At(L.LOWEST, nLow))
+	elseif LastScan() then Row(auction, nil, AH_CUT) end
+	-- none known yet: a dash, the row stays, as in Craft (user, 2026-12-28);
+	-- Auctionator alone has no median
+	if median or low and AuctionHouseAssistant_Price then Row(auction, median, AH_CUT, At(L.MEDIAN, nMedian)) end
+	local wide = { 0, 0 }
+	for _, row in ipairs(madeRows) do
+		for c = 1, 2 do wide[c] = math.max(wide[c], row[c + 1]:GetStringWidth()) end
+	end
+	madeBox.wide = wide
+	if #madeRows > 1 then
+		madeBox:SetSize(RIGHT, #madeRows * PLACE_H)
+		madeBox:Show()
+		PlaceMade(wide[1], wide[2])   -- the reagents' table moves the two (Table)
+	else
+		hideMade()
+	end
+
+	-- under the icon, or under what the recipe requires (an anvil) or its
+	-- cooldown, where that reaches lower
+	local icon, down = form.OutputIcon, 4   -- its ring, over its edge
+	local bottom = icon:GetBottom()
+	for _, text in ipairs({ form.RequiredTools:IsShown() and form.RequiredTools or form.OutputText, CooldownShown(form) or nil }) do
+		local low = text:GetBottom()
+		if low and bottom then down = math.max(down, bottom - low) end
+	end
+	iconDown = down
+	if bottom then pcall(Description, form, bottom - down) end
+end
+
+-- What the next table goes under, and how far (without UNDER, half the gap).
+local function Below(form)
+	-- under the first column's last reagent, the end of the price table, or what
+	-- the game has under them, and under Auctionator's button or line where one
+	-- is there
+	local extra = Extra(form)
+	-- an enchantment's item slot hangs below the frame it is in (user,
+	-- 2026-12-27: "Select Item to Enchant" under the table): the lowest of
+	-- what shows in it
+	if extra then
+		local bottom = extra:GetBottom()
+		for _, c in ipairs({ extra:GetChildren() }) do
+			local b = c:IsVisible() and c:GetBottom()
+			if b and bottom and b < bottom then extra, bottom = c, b end
+		end
+	end
+	local last = extra or lowest
+	local top = -UNDER + (last and not extra and OVER * size - foot or 0)
+	local d = form.Description
+	if not last then   -- no reagents: under the recipe's words, or what it brings
+		last = d and (d:GetText() or "") ~= "" and d
+		if not last then
+			top = top - (iconDown or 65)
+			last = form.OutputIcon
+		end
+	end
+	local craft = AuctionatorCraftingInfoProfessionsFrame
+	if craft and craft.SearchButton and craft:IsShown() and (not summed or craft.SearchButton:IsShown() and not extra) then top = top - BUTTON_H end
+	return last, top
+end
+-- where the prices go, the reagents' table being there
+local function UnderReagents(form)
+	if not (madeBox and madeBox:IsShown()) then return end
+	local last, top = Below(form)
 	madeBox:ClearAllPoints()
-	madeBox:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -4)
-	madeBox:SetSize(right, #rows * high)
-	for r = 0, #rows do madeLines.Across(madeBox, "TOPLEFT", 0, right, -r * high) end
-	for _, x in ipairs({ 0, two - gap / 2, right }) do madeLines.Down(x, 0, 0) end
+	madeBox:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, top - UNDER)
+end
+
+local costCell, hideCosts, costLines
+local function Box(form)
+	box = CreateFrame("Frame", nil, form)
+	box:Hide()
+	costCell, hideCosts = Cells(box)
+	costLines = Borders(box)
+	Shade(box):SetAllPoints()
+	for _, side in ipairs({ "TOP", "BOTTOM" }) do   -- the head, the total
+		local band = box:CreateTexture(nil, "BACKGROUND", nil, 1)
+		band:SetColorTexture(0.060, 0.125, 0.160, 1)
+		band:SetPoint(side .. "LEFT")
+		band:SetPoint(side .. "RIGHT")
+		band:SetHeight(PLACE_H)
+	end
+end
+
+local function Table(form)
+	if not box then Box(form) end
+	box:Hide()
+	local label = form.Reagents and form.Reagents.Label
+	if label then label:SetAlpha(1) end
+	local api = Api()
+	if not (api and form.reagentSlots and form:GetRecipeInfo()) then return end
+	local slots = form:GetSlotsByReagentType(Enum.CraftingReagentType.Basic)
+	if not slots or #slots == 0 or lowest ~= slots[#slots] then return end
+	local OVER = OVER * size
+
+	hideCosts()
+	costLines.Clear()
+	local first, last = slots[1], slots[#slots]
+	local rows, known = {}, nil
+	for i, slot in ipairs(slots) do
+		local schematic = slot:GetReagentSlotSchematic()
+		local need = schematic and schematic.quantityRequired or 0
+		if need > 0 then
+			local one = SlotPrice(api, slot, schematic)
+			known = known or one
+			rows[#rows + 1] = {
+				costCell(i, 1, ROW, one and Money(one) or DASH),
+				costCell(i, 2, ROW, one and Money(one * need) or DASH),
+				to = slot, point = "LEFT", y = 0,
+			}
+		end
+	end
+	if #rows == 0 then
+		foot = 0
+		return
+	end
+	local sum = Sum(form)
+	-- the game's word for them, on the band as the other tables' names
+	local word = label and (label:GetText() or ""):gsub("%s*:%s*$", "") or ""
+	costCell(98, 1, HEAD, word):SetPoint("LEFT", first, "TOPLEFT", PAD, PLACE_H / 2 - OVER)
+
+	box:ClearAllPoints()
+	box:SetPoint("TOPLEFT", first, "TOPLEFT", 0, PLACE_H - OVER)
+	box:SetPoint("BOTTOMRIGHT", last, "BOTTOMLEFT", RIGHT, OVER - PLACE_H)
+	-- over its right end: when the auction house was last scanned (user, 2026-12-28)
+	local scan = LastScan()
+	if scan then costCell(97, 1, "GameFontDisableSmall", L.LAST_SCAN:format(scan))
+		:SetPoint("RIGHT", box, "TOPLEFT", RIGHT - PAD, PLACE_H / 2) end
+	-- the sum under them (user, 2026-12-28: "the total back down")
+	costCell(99, 1, HEAD, L.SCOL_TOTAL):SetPoint("LEFT", box, "BOTTOMLEFT", PAD, PLACE_H / 2)
+	local all = costCell(99, 2, ROW, known and sum and Money(sum) or DASH)
+	all:SetPoint("RIGHT", box, "BOTTOMLEFT", RIGHT - PAD, PLACE_H / 2)
+
+	-- each column as wide as its prices, side by side at the table's right; words
+	-- at the table's left. Never made smaller, so that the words are the same with
+	-- every recipe (user, 2026-12-26): it grows to the left instead, and names it
+	-- would run into get narrower. The same two columns as the prices over it.
+	local over = madeBox and madeBox:IsShown() and madeBox.wide
+	local wide = { over and over[1] or 0, math.max(over and over[2] or 0, all:GetStringWidth()) }
+	for _, row in ipairs(rows) do
+		for c = 1, 2 do wide[c] = math.max(wide[c], row[c]:GetStringWidth()) end
+	end
+	if over then PlaceMade(wide[1], wide[2]) end
+	local left = RIGHT - 2 * PAD - wide[1] - BETWEEN - wide[2]
+	for _, row in ipairs(rows) do
+		row[1]:SetPoint("RIGHT", row.to, row.point, RIGHT - PAD - wide[2] - BETWEEN, row.y)
+		row[2]:SetPoint("RIGHT", row.to, row.point, RIGHT - PAD, row.y)
+	end
+	for _, slot in ipairs(slots) do
+		slot.Name:SetWidth(math.min(NAME_W, left / size - NAME - (BORDERS and 3 or 0)))
+	end
+
+	costLines.Across(box, "TOPLEFT", 0, RIGHT, 0)
+	for _, slot in ipairs(slots) do costLines.Across(slot, "TOPLEFT", 0, RIGHT, -OVER) end
+	costLines.Across(last, "BOTTOMLEFT", 0, RIGHT, OVER)
+	costLines.Across(box, "BOTTOMLEFT", 0, RIGHT, 0)
+	costLines.Down(0, 0, 0)
+	costLines.Down(left, -PLACE_H, PLACE_H)
+	costLines.Down(RIGHT - PAD - wide[2] - BETWEEN / 2, -PLACE_H, 0)
+	costLines.Down(RIGHT, 0, 0)
+	if label then label:SetAlpha(0) end
+	box:Show()
+	summed = sum ~= nil
+end
+
+local costsAt   -- where the reagents were then
+local costsFor  -- and how large the prices' table
+local function MadeKey()
+	if not (madeBox and madeBox:IsShown()) then return "" end
+	return ("%.1f %.1f %.1f"):format(madeBox:GetHeight(), madeBox.wide[1], madeBox.wide[2])
+end
+local function ReagentsAt(form) return form.Reagents and form.Reagents:GetTop() or 0 end
+local function Costs(form)
+	summed = false
+	costsAt = ReagentsAt(form)
+	Arrange(form, form.reagentSlots and form:GetSlotsByReagentType(Enum.CraftingReagentType.Basic))
+	Table(form)
+	local frame = CraftFrame()
+	if frame then ToCraft(frame) end
+	UnderReagents(form)
+	costsFor = MadeKey()
 end
 
 -- Where a recipe comes from, a known one too (user, 2026-12-26: "not to open
@@ -546,6 +692,17 @@ local function WhereBox(form)
 	where.shade = Shade(where)
 	where.shade:SetPoint("TOPLEFT", 0, -UNDER)
 	where.shade:SetPoint("BOTTOMRIGHT")
+	-- the head: a dark band, a thin line under it, as all our tables
+	where.band = where:CreateTexture(nil, "BACKGROUND", nil, 1)
+	where.band:SetColorTexture(0.060, 0.125, 0.160)
+	where.band:SetPoint("TOPLEFT", 0, -UNDER)
+	where.band:SetPoint("TOPRIGHT", 0, -UNDER)
+	where.band:SetHeight(PLACE_H)
+	where.under = where:CreateTexture(nil, "ARTWORK")
+	where.under:SetColorTexture(0.12, 0.22, 0.25)
+	where.under:SetPoint("LEFT", where, "TOPLEFT", 0, -UNDER - PLACE_H)
+	where.under:SetPoint("RIGHT", where, "TOPRIGHT", 0, -UNDER - PLACE_H)
+	PixelUtil.SetHeight(where.under, 1, 1)
 	local line = Rule(where)   -- between the reagents and this
 	line:SetPoint("TOPLEFT")
 	line:SetPoint("TOPRIGHT")
@@ -570,7 +727,7 @@ local function WhereBox(form)
 		row:SetHeight(PLACE_H)
 		local light = row:CreateTexture(nil, "HIGHLIGHT")
 		light:SetAllPoints()
-		light:SetColorTexture(1, 0.82, 0, 0.12)
+		light:SetColorTexture(0.35, 0.75, 0.85, 0.15)
 		row:SetScript("OnEnter", function(self)
 			local p = self.place
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -625,6 +782,8 @@ local function Where(form)
 		if i > 1 and free and 2 * UNDER + (1 + i) * PLACE_H > free then break end
 		list[i] = place
 	end
+	-- seven reagents or more: not over Track Recipe (0.5: free is made to fit one)
+	if free and list[1] and list[1].zone and 2 * UNDER + 2 * PLACE_H > free + 0.5 then return end
 	if not where then WhereBox(form) end
 	hideWhere()
 	whereLines.Clear()
@@ -656,7 +815,7 @@ local function Where(form)
 			words[i] = (kinds[place.kind] or place.kind) .. (place.name and ": " .. place.name or "")
 		end
 		texts = {}
-		local cell = whereCell(1, 1, SMALL, table.concat(words, ", "))
+		local cell = whereCell(1, 1, ROW, table.concat(words, ", "))
 		cell:SetJustifyH("LEFT")
 		cell:SetWidth(RIGHT - (buy and AH_W or 0))
 		cell:SetPoint("LEFT", where, "TOPLEFT", 0, -UNDER - PLACE_H / 2)
@@ -680,7 +839,7 @@ local function Where(form)
 	for r, row in ipairs(texts) do
 		cells[r], plain[r] = {}, {}
 		for c = 1, #cols do
-			local cell = whereCell(r, c, r == 1 and HEAD or SMALL, row[c])
+			local cell = whereCell(r, c, r == 1 and HEAD or ROW, row[c])
 			cell:SetWidth(0)
 			cell:SetJustifyH("LEFT")
 			cells[r][c], plain[r][c] = cell, cell:GetStringWidth()
@@ -707,28 +866,14 @@ local function Where(form)
 	end
 	local more = math.max(0, room - all) / #cols
 
-	-- under the first column's last reagent, the price table's foot, or what
-	-- the game has under them, and under Auctionator's button or line where one
-	-- is there
-	local extra = Extra(form)
-	-- an enchantment's item slot hangs below the frame it is in (user,
-	-- 2026-12-27: "Select Item to Enchant" under the table): the lowest of
-	-- what shows in it
-	if extra then
-		local bottom = extra:GetBottom()
-		for _, c in ipairs({ extra:GetChildren() }) do
-			local b = c:IsVisible() and c:GetBottom()
-			if b and bottom and b < bottom then extra, bottom = c, b end
-		end
-	end
-	local last = extra or lowest
-	local top = -UNDER - (extra and 0 or last and FOOT_H - OVER or 65)
-	local craft = AuctionatorCraftingInfoProfessionsFrame
-	if craft and craft.SearchButton and craft:IsShown() and (not summed or craft.SearchButton:IsShown() and not extra) then top = top - BUTTON_H end
+	local last, top = Below(form)
+	if madeBox and madeBox:IsShown() then last, top = madeBox, -UNDER end
 	where:ClearAllPoints()
-	where:SetPoint("TOPLEFT", last or form.OutputIcon, "BOTTOMLEFT", 0, top)
+	where:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, top)
 	where:SetSize(RIGHT, UNDER + math.max(1, #texts) * PLACE_H)
 	where.shade:SetShown(placed)
+	where.band:SetShown(placed)
+	where.under:SetShown(placed)
 	where.line:SetShown(not (BORDERS and placed))   -- the table's own upper border instead
 	for i, row in ipairs(where.rows) do
 		row.place = list[i]
@@ -755,7 +900,7 @@ end
 -- What a recipe not opened takes: its reagents' slots, kept; nil: not known.
 -- With what it makes: item, and how many.
 local taken = {}
-local function Takes(recipe)
+function Takes(recipe)
 	local slots = taken[recipe]
 	if slots then return slots end
 	local ok, schematic = pcall(C_TradeSkillUI.GetRecipeSchematic, recipe, false)
@@ -768,7 +913,7 @@ local function Takes(recipe)
 	end
 	local least = schematic.quantityMin or 1
 	slots.item, slots.made = schematic.outputItemID, (least + (schematic.quantityMax or least)) / 2
-	taken[recipe] = slots
+	if slots[1] then taken[recipe] = slots end   -- none: maybe not there yet, asked again
 	return slots
 end
 
@@ -786,19 +931,44 @@ local function CraftCost(api, info)
 	return sum
 end
 
+-- The same for a recipe by its spell, not learned ones too, for our window's
+-- lists (UI.lua). A price is asked for once in a frame: they are hundreds.
+local once, at
+function RA.CraftCost(spell)
+	local api = Api()
+	local slots = api and Takes(spell)
+	if not slots then return end
+	if at ~= GetTime() then once, at = {}, GetTime() end
+	local keep, sum, unknown = seen, nil, nil
+	seen = once
+	for _, slot in ipairs(slots) do
+		local one = Cheapest(api, slot)
+		if not one then sum, unknown = nil, true break end
+		sum = (sum or 0) + one * slot.quantityRequired
+	end
+	seen = keep
+	return sum and math.floor(sum + 0.5), unknown
+end
+
 -- What the list says at a recipe's right (user, 2026-12-26: "how much to craft,
 -- how much you earn at the vendor, how much at the auction"), chosen in the
 -- Filter menu (SkillFilter.lua): its cost; or what is left of it when all it
 -- makes is sold, at the prices under its name, the auction house's 5% taken.
 -- nil: nothing to say, or (second value) a price is not known, or nobody buys
 -- it. Third: the cost.
-local AH_CUT = 0.95
 local loading = {}   -- items the game doesn't know yet, asked for once
 local Loaded         -- the list anew when they are there
-local function Value(api, info)
-	local cost, unknown = CraftCost(api, info)
-	local what = RA.db.listPrice
-	if not cost or what ~= "vendor" and what ~= "auction" then return cost, unknown, cost end
+local function Link(item)
+	local link = select(2, C_Item.GetItemInfo(item))
+	if not link and not loading[item] and Item and Item.CreateFromItemID then
+		loading[item] = true
+		Item:CreateFromItemID(item):ContinueOnItemLoad(function() if Loaded then Loaded() end end)
+	end
+	return link
+end
+-- What all that one craft makes sells for: to a vendor, or on the auction, its
+-- 5% taken; nil: nobody buys it, or not known.
+local function Sale(api, info, what)
 	local best = Professions.GetHighestLearnedRecipe(info) or info
 	local slots = Takes(best.recipeID)
 	local item = slots.item
@@ -806,19 +976,69 @@ local function Value(api, info)
 		local recipe = RA.RecipeDetails(best.recipeID)
 		item = recipe and recipe.creates
 	end
-	if not item then return nil, true, cost end   -- an enchantment
-	local link = select(2, C_Item.GetItemInfo(item))
-	if not link then
-		if not loading[item] and Item and Item.CreateFromItemID then
-			loading[item] = true
-			Item:CreateFromItemID(item):ContinueOnItemLoad(function() if Loaded then Loaded() end end)
-		end
-		return nil, true, cost
-	end
+	local link = item and Link(item)   -- none: an enchantment
+	if not link then return end
 	local vendor, auction = Prices(api, link)
-	local sale = what == "vendor" and vendor or what == "auction" and auction and auction * AH_CUT
+	local one = what == "vendor" and vendor or what == "auction" and auction and auction * AH_CUT
+	return one and one * slots.made or nil
+end
+local function Value(api, info)
+	local cost, unknown = CraftCost(api, info)
+	local what = RA.db.listPrice
+	if not cost or what ~= "vendor" and what ~= "auction" then return cost, unknown, cost end
+	local sale = Sale(api, info, what)
 	if not sale then return nil, true, cost end
-	return sale * slots.made - cost, nil, cost
+	return sale - cost, nil, cost
+end
+
+-- A recipe for the list's Recommended (SkillFilter.lua). value: what the list
+-- says at its right, by the menu's choice, the same as under its heading (user,
+-- 2026-12-28); by: its place, the cheapest or most profitable first, those
+-- without a value last. No chance of a skill-up in it: a guess (user,
+-- 2026-12-28). For its tooltip: cost, sale and where (what), and the recipe's
+-- own price of one still to be learned (lesson). nil: a price is not known, the
+-- recipe's own too.
+function ns.NetCost(info, recipe)
+	local api = Api()
+	if not api then return end
+	if at ~= GetTime() then once, at = {}, GetTime() end
+	local keep = seen
+	seen = once
+	local value, _, cost = Value(api, info)
+	local lesson
+	if cost and recipe then
+		local facts = recipe.source or {}
+		local vendor, trainer
+		for _, from in ipairs(facts) do
+			vendor, trainer = vendor or from == "vendor", trainer or from == "trainer"
+		end
+		if trainer then lesson = recipe.cost
+		elseif vendor then lesson = (RA.Price(recipe)) end
+		local auction = recipe.teach and One(api, recipe.teach)
+		if auction and auction > 0 and (not lesson or auction < lesson) then lesson = auction end
+	end
+	seen = keep
+	if not cost or recipe and not lesson then return end
+	local what = RA.db.listPrice == "auction" and "auction" or "vendor"
+	local dear = RA.db.listPrice == "vendor" or RA.db.listPrice == "auction"
+	return { value = value, by = not value and 1e12 + cost or dear and -value or value,
+		cost = cost, sale = Sale(api, info, what), what = what, lesson = lesson }
+end
+
+-- The same as the table of the item tooltips, in the words our tables have
+-- (user, 2026-12-28). The recipe's own price in the last column, not in the total.
+local function NetTable(e)
+	local Coins = ns.Reagents.Coins
+	local auction = e.what == "auction"
+	local heads = { { "craft", L.CCOL_COST }, { "vendor", auction and Word("AUCTION", "Auction") or L.FROM_KINDS.vendor },
+		{ "total", L.CCOL_PROFIT } }
+	if e.lesson then heads[4] = { "recipe", L.RCOL_RECIPE } end
+	-- a loss with its minus, as in the list (user, 2026-12-28)
+	local left, total = e.sale and e.sale - e.cost, DASH
+	if left then total = left < 0 and "|cffff6666-" .. Coins(-left) .. "|r" or "|cff40ff40" .. Coins(left) .. "|r" end
+	return { heads = heads, rows = { { craft = Coins(e.cost),
+		vendor = e.sale and Coins(auction and e.sale / AH_CUT or e.sale) or DASH,
+		total = total, recipe = e.lesson and Coins(e.lesson) } } }
 end
 
 -- How wide the list's prices are, all of them, so that their column is the same
@@ -827,10 +1047,10 @@ end
 local priceWide, measure, Paint
 local loss, gain   -- the greatest of the values, while the list is sorted
 local function Wide()
-	if not (measure and (loss or gain)) then return end
+	if RA.db.hidePrices or not (measure and (loss or gain)) then return end
 	local wide = 0
 	for sign, value in pairs({ ["-"] = loss, [""] = gain }) do
-		local digits = ("%d"):format(math.abs(value) + 0.5):gsub("%d", "8")
+		local digits = ("%.0f"):format(math.floor(math.abs(value) + 0.5)):gsub("%d", "8")
 		measure:SetText(sign .. Money(tonumber(digits)))
 		wide = math.max(wide, measure:GetStringWidth())
 	end
@@ -844,11 +1064,16 @@ end
 -- last. What the game keeps apart stays apart and in its order: favourites,
 -- spacing rows. The recipes to be learned (SkillFilter.lua) go among the known
 -- ones. Returns whether anything moved.
+-- A click on a word over the list (user, 2026-12-28) sorts the recipes under
+-- each heading by that column, again the other way: RA.db.listSort.
 local function SortNode(api, node)
+	local by, back = "level", false
+	local chosen = RA.db.listSort
+	if chosen and (api or chosen.key ~= "price") then by, back = chosen.key, chosen.back end
 	local children, key, part, moved = node:GetNodes(), {}, 0, false
 	local least, last = math.huge, nil
 	for i, child in ipairs(children) do
-		local data, cost, kind, skill, value = child:GetData(), nil, i, 0, nil
+		local data, cost, kind, skill, value, name = child:GetData(), nil, i, 0, nil, nil
 		if data.recipeInfo then
 			kind = "recipe"
 			if api then
@@ -860,6 +1085,15 @@ local function SortNode(api, node)
 			end
 			local recipe = RA.RecipeDetails(data.recipeInfo.recipeID)
 			skill = recipe and recipe.skill and -recipe.skill or math.huge   -- the hardest first
+			name = by == "name" and (data.recipeInfo.name or ""):lower() or nil
+			if back and by == "level" and skill < 0 then skill = -skill end
+			if back and by == "price" and value then value = -value end   -- the unknown last all the same
+		elseif data.best then   -- Recommended: in its own order, the cheapest first
+			kind = "best"
+			for _, e in ipairs(data.best) do
+				if e.value and e.value < 0 then loss = math.min(loss or 0, e.value)
+				elseif e.value then gain = math.max(gain or 0, e.value) end
+			end
 		elseif data.categoryInfo or data.flat then   -- flat: all of them under no heading (SkillFilter.lua)
 			local inside
 			cost, inside = SortNode(api, child)
@@ -867,13 +1101,19 @@ local function SortNode(api, node)
 			moved, kind = moved or inside, "heading" .. tostring(data.group)
 		end
 		if kind ~= last then part, last = part + 1, kind end
-		key[child] = { part, skill, value or math.huge, i }
+		value = value or math.huge
+		if name then key[child] = { part, name, skill, i }
+		elseif kind == "recipe" and by == "price" then key[child] = { part, value, skill, i }
+		else key[child] = { part, skill, value, i } end
 		least = math.min(least, cost or math.huge)
 	end
 	table.sort(children, function(a, b)
 		a, b = key[a], key[b]
 		for n = 1, 4 do
-			if a[n] ~= b[n] then return a[n] < b[n] end
+			if a[n] ~= b[n] then
+				if back and type(a[n]) == "string" then return a[n] > b[n] end
+				return a[n] < b[n]
+			end
 		end
 		return false
 	end)
@@ -902,7 +1142,7 @@ end
 -- name, the price. The name is cut short at the column's end, as the game cuts
 -- it.
 local prices = setmetatable({}, { __mode = "k" })
-local LABEL, INSIDE = 30, 4    -- the name itself; from a text to its column's end
+local LABEL, INSIDE = 34, 4    -- the name itself; from a text to its column's end
 local function Fit(row)
 	local price = prices[row]
 	if not price then return end
@@ -916,7 +1156,10 @@ local function Fit(row)
 		row.LockedIcon:SetPoint("RIGHT", -edge, 0)
 	end
 	local count = row.Count:IsShown() and row.Count:GetStringWidth() or 0
-	local room = row:GetWidth() - LABEL - count - lock - edge - INSIDE
+	local left = LABEL - (ns.ListShift and ns.ListShift() or 0)
+	row.Label:ClearAllPoints()
+	row.Label:SetPoint("LEFT", left, 0)
+	local room = row:GetWidth() - left - count - lock - edge - INSIDE
 	row.Label:SetWidth(0)   -- its whole width, to measure
 	row.Label:SetWidth(math.max(1, math.min(room, row.Label:GetStringWidth())))
 end
@@ -926,46 +1169,139 @@ local function RowPrice(row, node)
 	if not (info and row.Label and row.Count and row.LockedIcon) then return end
 	local price = prices[row]
 	if not price then
-		price = row:CreateFontString(nil, "OVERLAY", SMALL)
+		price = row:CreateFontString(nil, "OVERLAY", ROW)
 		price:SetDrawLayer("OVERLAY", 7)
 		prices[row] = price
-		row.Label:ClearAllPoints()
-		row.Label:SetPoint("LEFT", LABEL, 0)
 		if row.SetCraftableCount then hooksecurefunc(row, "SetCraftableCount", Fit) end
 	end
 	local api = Api()
 	local value, unknown
 	if api then value, unknown = Value(api, info) end
 	local gain = (RA.db.listPrice or "cost") ~= "cost"
-	value = value and (value < 0 and math.ceil(value - 0.5) or math.floor(value + 0.5))
-	price:SetText(value and (value < 0 and "-" or "") .. Money(math.abs(value)) or unknown and DASH or "")
+	price:SetText(value and Signed(value) or unknown and DASH or "")
 	if not (value and gain) then price:SetTextColor(1, 1, 1)
 	elseif value < 0 then price:SetTextColor(1, 0.4, 0.4)
 	else price:SetTextColor(0.25, 1, 0.25) end
-	price:SetShown(value ~= nil or unknown == true)
+	price:SetShown(not RA.db.hidePrices and (value ~= nil or unknown == true))
 	Fit(row)
+end
+
+-- Two ticks between the search and the list, over what each shows or hides
+-- (user, 2026-12-28): the skill on the left, the prices on the right; kept for
+-- all professions. The list starts a little lower, to make room.
+-- Their words, and Name between them, sort the list (user, 2026-12-28): a click,
+-- and again the other way; an arrow by the one it is sorted by, as in the
+-- auction house up for the least first.
+-- The search ends at 28, the first heading starts 5 under the list's top: 8 over
+-- the ticks and 8 under them, as over the search (user, 2026-12-28).
+local TICK, BOX, TICK_Y, LIST_Y = 18, 12, -42, -51
+local function Ticks(list, box, again)
+	local words = {}
+	local function Arrows()
+		local chosen = RA.db.listSort
+		local by, back = "level", false
+		if chosen and (Api() or chosen.key ~= "price") then by, back = chosen.key, chosen.back end
+		for key, w in pairs(words) do
+			-- a gain: the greatest first, till clicked again
+			local down = key == "level" or key == "price" and (RA.db.listPrice or "cost") ~= "cost"
+			if back then down = not down end
+			if down then w.arrow:SetTexCoord(0, 1, 0, 1) else w.arrow:SetTexCoord(0, 1, 1, 0) end
+			w.arrow:SetShown(key == by)
+		end
+	end
+	local function Word(key, text)
+		local w = CreateFrame("Button", nil, list)
+		w.words = ns.Look.Big(w:CreateFontString(nil, "OVERLAY", "GameFontNormal"))
+		w.words:SetPoint("LEFT", 0, 0)
+		w.words:SetTextColor(1, 0.80, 0.39)
+		w.words:SetText(text)
+		w:SetSize(math.ceil(w.words:GetStringWidth()), TICK)
+		w.arrow = w:CreateTexture(nil, "OVERLAY")
+		w.arrow:SetAtlas("auctionhouse-ui-sortarrow", true)
+		w.arrow:SetPoint("LEFT", w, "RIGHT", 1, 0)
+		w:SetScript("OnEnter", function() w.words:SetTextColor(1, 1, 1) end)
+		w:SetScript("OnLeave", function() w.words:SetTextColor(1, 0.80, 0.39) end)
+		w:SetScript("OnClick", function()
+			local chosen = RA.db.listSort or { key = "level" }
+			RA.db.listSort = { key = key, back = chosen.key == key and not chosen.back or nil }
+			Arrows()
+			again()
+			if box.ScrollToBegin then box:ScrollToBegin() end
+		end)
+		words[key] = w
+		return w
+	end
+	local function Tick(key, word, clicked)
+		local c = ns.Look.Check(list, BOX)
+		word:SetPoint("LEFT", c, "RIGHT", 4, 0)
+		c:SetHitRectInsets(-3, -3, -3, -3)
+		c:SetChecked(not RA.db[key])
+		c:SetScript("OnClick", function(self)
+			RA.db[key] = not self:GetChecked() or nil
+			clicked()
+		end)
+		c.words = word.words
+		return c
+	end
+	local level = Tick("hideLevels", Word("level", L.LIST_LEVEL), function()
+		if ns.PaintLevels then ns.PaintLevels() end
+		Paint()
+	end)
+	level:SetPoint("LEFT", list, "TOPLEFT", 9, TICK_Y)
+	Word("name", L.LIST_NAME):SetPoint("LEFT", words.level, "RIGHT", 14, 0)
+	local price = Tick("hidePrices", Word("price", L.FILTER_PRICE), again)
+	price:SetPoint("RIGHT", list, "TOPRIGHT", -31 - price.words:GetStringWidth(), TICK_Y)
+	-- no prices without Auctionator, so no tick for them
+	local function Shown()
+		price:SetShown(Api() ~= nil)
+		words.price:SetShown(Api() ~= nil)
+		Arrows()
+	end
+	list:HookScript("OnShow", Shown)
+	Shown()
+	box:SetPoint("TOPLEFT", list, "TOPLEFT", 8, LIST_Y)
+	return price, Arrows
 end
 
 local function AttachList()
 	local box = ProfessionsFrame.CraftingPage.RecipeList and ProfessionsFrame.CraftingPage.RecipeList.ScrollBox
 	if not (box and box.ForEachFrame and ScrollUtil and ScrollUtil.AddInitializedFrameCallback
 		and Professions and Professions.GetHighestLearnedRecipe) then return end
-	measure = box:CreateFontString(nil, "OVERLAY", SMALL)
+	measure = box:CreateFontString(nil, "OVERLAY", ROW)
 	measure:Hide()
 	function Paint() box:ForEachFrame(function(row, node) RowPrice(row, node) end) end
 	local function All()
 		local provider = box:GetDataProvider()
-		if provider and provider.GetRootNode and ns.SortList(provider:GetRootNode()) then provider:Invalidate() end
+		if provider and provider.GetRootNode then
+			local anew = ns.Recommend and ns.Recommend(provider)   -- by the prices of now
+			if ns.SortList(provider:GetRootNode()) or anew then provider:Invalidate() end
+			if anew then ns.KeepChosen() end
+		end
 		Paint()
 	end
 	ScrollUtil.AddInitializedFrameCallback(box, function(_, row, node) RowPrice(row, node) end, prices)
+	-- how a recommended one's price came about
+	if EventRegistry then
+		EventRegistry:RegisterCallback("Professions.RecipeListOnEnter", function(_, row, data)
+			local e = data and data.bestOf
+			if not e then return end
+			GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+			GameTooltip:AddLine(data.recipeInfo.name, 1, 0.82, 0)
+			GameTooltip:Show()
+			ns.Reagents.DrawLoot(GameTooltip, NetTable(e))
+		end, prices)
+	end
 	if box:GetView() then All() end
 	local function Again() if box:IsVisible() then All() end end
+	local tick, Arrows = Ticks(ProfessionsFrame.CraftingPage.RecipeList, box, Again)
 	-- the menu's choice (SkillFilter.lua): "cost", "vendor", "auction"; nil
 	-- without Auctionator, there is nothing to choose then
 	function ns.ListPrice(what)
 		if what then
 			RA.db.listPrice = what
+			RA.db.hidePrices = nil   -- one chosen: to be seen
+			tick:SetChecked(true)
+			Arrows()
 			Again()
 		end
 		return Api() and (RA.db.listPrice or "cost") or nil
@@ -984,8 +1320,8 @@ local function Attach()
 	if not (form and form.Init and form.GetSlotsByReagentType and form.RegisterCallback) then return end
 	local button
 	local function Again()
+		Made(form)   -- first: it may move the reagents down
 		Costs(form)
-		Made(form)
 		Where(form)
 		-- Auctionator's Search button comes and goes with the auction house
 		local craft = AuctionatorCraftingInfoProfessionsFrame
@@ -997,9 +1333,24 @@ local function Attach()
 		end
 	end
 	hooksecurefunc(form, "Init", Again)
+	-- Auction House Assistant has new prices (UI.lua)
+	function ns.SaleAgain() if form:IsVisible() then Again() end end
 	-- the made item's name and data came later than the recipe
-	if form.UpdateOutputItem then hooksecurefunc(form, "UpdateOutputItem", function() Made(form) end) end
-	form:RegisterCallback(ProfessionsRecipeSchematicFormMixin.Event.AllocationsModified, function() Costs(form) end, ns)
+	if form.UpdateOutputItem then hooksecurefunc(form, "UpdateOutputItem", function()
+		Made(form)
+		-- the description came later too, and moved the reagents: the room for
+		-- the tables is another
+		C_Timer.After(0, function()
+			if form:IsVisible() and (math.abs(ReagentsAt(form) - (costsAt or 0)) > 0.5 or MadeKey() ~= costsFor) then
+				Costs(form)
+				Where(form)
+			end
+		end)
+	end) end
+	form:RegisterCallback(ProfessionsRecipeSchematicFormMixin.Event.AllocationsModified, function()
+		Made(form)   -- its profit hangs on what is put in
+		Costs(form)
+	end, ns)
 	-- a new scan of the auction house, with the window open
 	local api = Api()
 	local list, Rows = AttachList()
@@ -1016,5 +1367,396 @@ RA.OnChange(function(event)
 	if event ~= "PLAYER_LOGIN" then return end
 	if EventUtil and EventUtil.ContinueOnAddOnLoaded then
 		EventUtil.ContinueOnAddOnLoaded("Blizzard_Professions", Attach)
+	end
+end)
+
+-- ------------------------------------------------------------ the window's width
+-- Wider than the game's (user, 2026-12-28: "so that both fit"): the list, for
+-- whole names beside the prices, and the recipe's page, for the prices of what
+-- is made up to when they were scanned. The game's other page in this window
+-- (all your professions) keeps the game's width.
+local LIST_MORE, PAGE_MORE = 80, 70
+local function Widen()
+	local frame = ProfessionsFrame
+	local page = frame and frame.CraftingPage
+	local list, form = page and page.RecipeList, page and page.SchematicForm
+	if not (list and form) or frame.MaximizeMinimize then return end   -- a window made small too: not this game's
+	RIGHT, NAME_W = RIGHT + PAGE_MORE, NAME_W + 40
+	list:SetWidth(list:GetWidth() + LIST_MORE)
+
+	local busy
+	-- the game sets a width: that, and ours over it
+	local formWas, frameWas = form:GetWidth(), frame:GetWidth()
+	local function Set(f, width)
+		busy = true
+		f:SetWidth(width)
+		busy = false
+	end
+	local function Page() Set(form, formWas + PAGE_MORE) end
+	local function Window()
+		Set(frame, frameWas + (page:IsShown() and LIST_MORE + PAGE_MORE or 0))
+	end
+	hooksecurefunc(form, "SetWidth", function(_, width)
+		if busy then return end
+		formWas = width
+		Page()
+	end)
+	hooksecurefunc(frame, "SetWidth", function(_, width)
+		if busy then return end
+		frameWas = width
+		Window()
+	end)
+	-- from one page to the other, the windows beside it move along
+	local function Turned()
+		local before = frame:GetWidth()
+		Window()
+		if frame:IsShown() and math.abs(frame:GetWidth() - before) > 0.5 and UpdateUIPanelPositions
+			and not InCombatLockdown() then UpdateUIPanelPositions(frame) end
+	end
+	page:HookScript("OnShow", Turned)
+	page:HookScript("OnHide", Turned)
+	Page()
+	Window()
+
+	-- it hangs on the window's right edge: under the page's left one, as it was
+	local all = page.CreateAllButton
+	if all and all:GetNumPoints() == 1 then
+		local point, to, at, x, y = all:GetPoint(1)
+		if at == "BOTTOMRIGHT" then all:SetPoint(point, to, at, x - PAGE_MORE, y) end
+	end
+end
+
+-- ------------------------------------------------------------ the window's look
+-- The game's profession window as all our windows (user, 2026-12-28): the deep
+-- blue ground, the bronze and gold frame, a round icon and a large gold name on
+-- top. Its own pictures are only unseen under ours (the game may set and show
+-- them as it likes), nothing it does is changed. In this file, not in one of its
+-- own: a new file is not there until the game is started anew.
+local HEAD_AT = 19   -- the head's middle, from the top
+local function Unseen(...)
+	for i = 1, select("#", ...) do
+		local r = select(i, ...)
+		if r and r.SetAlpha then r:SetAlpha(0) end
+	end
+end
+-- all the pictures f has itself
+local function Bare(f)
+	for _, r in ipairs({ f:GetRegions() }) do
+		if r:IsObjectType("Texture") then r:SetAlpha(0) end
+	end
+end
+-- a ground and a frame around it on f, that far out of f's edges
+local function Field(f, color, frame, left, top, right, bottom)
+	local bg = f:CreateTexture(nil, "BACKGROUND", nil, -8)
+	bg:SetPoint("TOPLEFT", -(left or 0), top or 0)
+	bg:SetPoint("BOTTOMRIGHT", right or 0, -(bottom or 0))
+	ns.Look.Paint(bg, color)
+	for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+		local line = f:CreateTexture(nil, "BORDER")
+		ns.Look.Paint(line, frame)
+		local flat = side == "TOP" or side == "BOTTOM"
+		if flat then line:SetHeight(1) else line:SetWidth(1) end
+		line:SetPoint(flat and side .. "LEFT" or "TOP" .. side, bg)
+		line:SetPoint(flat and side .. "RIGHT" or "BOTTOM" .. side, bg)
+	end
+	return bg
+end
+
+-- A red button of the game's: ours, with white words. For CraftKey.lua too.
+local skinned = setmetatable({}, { __mode = "k" })
+function ns.SkinButton(b)
+	if not (b and b.Left and b.Center and b.Right) or skinned[b] then return end
+	skinned[b] = true
+	Unseen(b.Left, b.Center, b.Right, b:GetHighlightTexture())
+	Field(b, ns.Look.BUTTON, ns.Look.BRONZE)
+	ns.Look.Edge(b, 2, ns.Look.MID)
+	ns.Look.Hover(b, 0.15)
+	b:SetNormalFontObject("GameFontHighlight")
+end
+
+local function SkinWindow(frame, page)
+	local Look = ns.Look
+	Unseen(frame.NineSlice, frame.Bg, frame.TopTileStreaks, frame.PortraitContainer)
+	Bare(page)
+	local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+	bg:SetAllPoints(frame)
+	Look.Paint(bg, Look.GROUND, Look.GLASS)
+
+	-- over the pages: the frame, the icon
+	local head = CreateFrame("Frame", nil, frame)
+	head:SetAllPoints(frame)
+	head:SetFrameLevel(math.max(1, frame.TitleContainer:GetFrameLevel() - 1))
+	Look.Edge(head, 3, Look.RIM)
+	Look.Edge(head, 0, Look.BRONZE)
+	local icon = Look.Icon(head, frame.PortraitContainer.portrait:GetTexture())
+	icon:SetPoint("CENTER", head, "TOPLEFT", 24, -HEAD_AT)
+	hooksecurefunc(frame, "SetPortraitToAsset", function(_, file) icon:SetTexture(file) end)
+	local title = frame.TitleContainer.TitleText
+	title:SetFontObject("GameFontNormalLarge")
+	Look.Font(title)
+	title:SetTextColor(unpack(Look.GOLD))
+	title:SetJustifyH("LEFT")
+	title:ClearAllPoints()
+	title:SetPoint("LEFT", head, "TOPLEFT", 46, -HEAD_AT)
+	title:SetPoint("RIGHT", head, "TOPRIGHT", -40, -HEAD_AT)
+	local close = frame.CloseButton
+	if close then
+		close:SetSize(24, 24)
+		close:ClearAllPoints()
+		close:SetPoint("CENTER", frame, "TOPRIGHT", -HEAD_AT, -HEAD_AT)
+		Look.Close(close)
+	end
+end
+
+local function SkinBar(bar)
+	Unseen(bar.Background, bar.Border)
+	local bed = Field(bar, ns.Look.WELL, ns.Look.MID)
+	bed:ClearAllPoints()
+	bed:SetPoint("TOPLEFT", bar.Fill, -1, 1)
+	bed:SetPoint("BOTTOMRIGHT", bar.Fill, 1, -1)
+end
+
+-- The favourite's star at the page's right, as far from its frame as the made
+-- item's ring is from it at the left (user, 2026-12-28); level with the name,
+-- as the game has it. The game puts it back with each recipe.
+local PANE_L, PANE_R = 2, 5   -- the page's frame, in from the page's edges
+local RING, STAR_PAD = 6, 2   -- the ring over the icon's edge; the star within its button
+local function Star(form)
+	local star, name, icon = form.FavoriteButton, form.OutputText, form.OutputIcon
+	if not (star and name and icon and star:IsShown()) then return end
+	local _, to = star:GetPoint(1)
+	if to ~= name then return end   -- the small window's own place
+	local _, _, _, left, top = icon:GetPoint(1)
+	local _, _, _, _, up = name:GetPoint(1)
+	if not (left and top and up) then return end
+	local margin = left - RING - PANE_L
+	-- on the page's own edge, not by its width: the game shows the recipe first
+	-- and sets the width after it (user, 2026-12-28: the star outside the window)
+	star:ClearAllPoints()
+	star:SetPoint("RIGHT", form, "TOPRIGHT", STAR_PAD - PANE_R - margin, top - icon:GetHeight() / 2 + up + 1)
+end
+
+-- the list and the recipe's page: a quiet frame around each
+local function SkinPane(f, left, right, bottom)
+	local pane = CreateFrame("Frame", nil, f)
+	pane:SetPoint("TOPLEFT", left, 0)
+	pane:SetPoint("BOTTOMRIGHT", -right, bottom)
+	ns.Look.Edge(pane, 0, ns.Look.MID)
+end
+
+local function SkinInput(box, right)
+	for _, r in ipairs({ box:GetRegions() }) do
+		if r:IsObjectType("Texture") and r:GetDrawLayer() == "BACKGROUND" then r:SetAlpha(0) end
+	end
+	Field(box, ns.Look.WELL, ns.Look.MID, 5, 0, right or 0, 0)
+end
+
+local function SkinFilter(d)
+	Unseen(d.Background)
+	Field(d, ns.Look.BUTTON, ns.Look.BRONZE, 0, 1, 0, 1)
+	ns.Look.Hover(d, 0.15)
+	local arrow = d:CreateTexture(nil, "ARTWORK")   -- the game's was in its picture
+	arrow:SetSize(14, 14)
+	arrow:SetPoint("RIGHT", -3, 0)
+	arrow:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+end
+
+local function SkinTick(c)
+	Unseen(c:GetNormalTexture(), c:GetPushedTexture(), c:GetHighlightTexture())
+	local box = c:CreateTexture(nil, "BACKGROUND")
+	box:SetSize(16, 16)
+	box:SetPoint("CENTER")
+	ns.Look.Paint(box, ns.Look.BRONZE)
+	local well = c:CreateTexture(nil, "BORDER")
+	well:SetSize(14, 14)
+	well:SetPoint("CENTER")
+	ns.Look.Paint(well, ns.Look.WELL)
+end
+
+-- The list's rows, used again as it scrolls: a heading a band in a quiet frame,
+-- its name in our gold; the line over what isn't learned a quiet one.
+local function SkinRow(row)
+	if skinned[row] then return end
+	if row.CollapseButton and row.GetNormalTexture then
+		skinned[row] = true
+		Unseen(row:GetNormalTexture(), row:GetHighlightTexture())
+		local bg = Field(row, ns.Look.CARD, ns.Look.MID)
+		bg:SetDrawLayer("BACKGROUND", -8)
+		ns.Look.Hover(row, 0.1)
+		local function Gold(self)
+			local text = self.ButtonText
+			local r, g, b = text:GetTextColor()
+			if r > 0.95 and g > 0.7 and g < 0.9 and b < 0.1 then text:SetTextColor(unpack(ns.Look.GOLD)) end
+		end
+		if row.CheckHighlightTitle and row.ButtonText then
+			-- larger than the recipes under it (user, 2026-12-28)
+			local r, g, b = row.ButtonText:GetTextColor()
+			row:SetNormalFontObject(ns.Look.HEAD)
+			row:SetHighlightFontObject(ns.Look.HEAD)
+			row.ButtonText:SetTextColor(r, g, b)
+			hooksecurefunc(row, "CheckHighlightTitle", Gold)
+			Gold(row)
+		end
+	elseif row.Label and not row.SkillUps then
+		skinned[row] = true
+		Bare(row)
+		local line = row:CreateTexture(nil, "ARTWORK")
+		ns.Look.Paint(line, ns.Look.DIM)
+		line:SetHeight(1)
+		line:SetPoint("BOTTOMLEFT", 5, 5)
+		line:SetPoint("BOTTOMRIGHT", -5, 5)
+	end
+end
+
+-- The professions at the window's side (user, 2026-12-28): square pictures in a
+-- bronze frame, the open one's a double one of gold. The frame hangs on the
+-- picture, which the game moves a little when pressed.
+local function SkinTab(tab)
+	if skinned[tab] then return end
+	skinned[tab] = true
+	Unseen(tab.Background, tab.SelectedTexture, tab.HighlightTexture)
+	if tab.Mask and tab.Icon.RemoveMaskTexture then tab.Icon:RemoveMaskTexture(tab.Mask) end
+	local over = CreateFrame("Frame", nil, tab)
+	over:SetPoint("TOPLEFT", tab.Icon, -1, 1)
+	over:SetPoint("BOTTOMRIGHT", tab.Icon, 1, -1)
+	local outer = ns.Look.Edge(over, 0, ns.Look.BRONZE)
+	local inner = CreateFrame("Frame", nil, over)
+	inner:SetAllPoints(over)
+	ns.Look.Edge(inner, 1, ns.Look.GOLD)
+	local light = tab:CreateTexture(nil, "HIGHLIGHT")
+	light:SetAllPoints(tab.Icon)
+	ns.Look.Paint(light, ns.Look.LIGHT, 0.2)
+	local function Chosen()
+		local on = tab.SelectedTexture:IsShown()
+		inner:SetShown(on)
+		outer(on and ns.Look.GOLD or ns.Look.BRONZE)
+	end
+	hooksecurefunc(tab, "SetChecked", Chosen)
+	Chosen()
+end
+-- all there are, those other addons hang there too (What's Training?), which may come later
+local function SkinTabs(frame)
+	for _, f in ipairs({ frame:GetChildren() }) do
+		if f.Icon and f.Background and f.SelectedTexture and f.TabGlow and f.SetChecked then SkinTab(f) end
+	end
+end
+
+-- The list's scroll bar: a dark bed, a bronze bar that is brighter under the
+-- mouse, gold arrows.
+local function SkinScroll(bar)
+	local Look, track = ns.Look, bar.Track
+	local thumb = track.Thumb
+	Unseen(track.Begin, track.Middle, track.End, thumb.Begin, thumb.Middle, thumb.End)
+	Field(track, Look.WELL, Look.DIM)
+	for layer, color in pairs({ ARTWORK = Look.BRONZE, HIGHLIGHT = Look.RIM }) do
+		local t = thumb:CreateTexture(nil, layer)
+		t:SetPoint("TOPLEFT", 1, -1)
+		t:SetPoint("BOTTOMRIGHT", -1, 1)
+		Look.Paint(t, color)
+	end
+	for _, arrow in ipairs({ bar.Back, bar.Forward }) do
+		if arrow.Texture then arrow.Texture:SetVertexColor(unpack(Look.GOLD)) end
+	end
+end
+
+-- Dragged by its head (user, 2026-12-28), as our windows and the auction house:
+-- the game puts it in place at each opening, the place kept is put back right
+-- after. A right click there: the game's own place again.
+local function Drag(frame)
+	local function Locked() return InCombatLockdown() and frame:IsProtected() end
+	local function Apply()
+		local p = RA.db.profPos
+		if not p or not frame:IsShown() or Locked() then return end
+		frame:ClearAllPoints()
+		frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p[1], p[2])
+	end
+	frame:SetMovable(true)
+	frame:SetClampedToScreen(true)
+	local head, moving = CreateFrame("Frame", nil, frame), false
+	head:SetPoint("TOPLEFT")
+	head:SetPoint("TOPRIGHT", -2 * HEAD_AT, 0)   -- short of the cross
+	head:SetHeight(2 * HEAD_AT)
+	head:SetFrameLevel(frame:GetFrameLevel() + 30)
+	head:EnableMouse(true)
+	head:RegisterForDrag("LeftButton")
+	head:SetScript("OnDragStart", function()
+		if Locked() then return end
+		moving = true
+		frame:StartMoving()
+	end)
+	head:SetScript("OnDragStop", function()
+		if not moving then return end
+		moving = false
+		frame:StopMovingOrSizing()
+		frame:SetUserPlaced(false)   -- ours to keep, not the game's layout file
+		local left, top = frame:GetLeft(), frame:GetTop()
+		if left and top then RA.db.profPos = { left, top } end
+		Apply()
+	end)
+	head:SetScript("OnMouseUp", function(_, button)
+		if button ~= "RightButton" or not RA.db.profPos then return end
+		RA.db.profPos = nil
+		if UpdateUIPanelPositions and not InCombatLockdown() then UpdateUIPanelPositions(frame) end
+	end)
+	frame:HookScript("OnShow", function()
+		Apply()
+		C_Timer.After(0, Apply)
+	end)
+	if UpdateUIPanelPositions then
+		hooksecurefunc("UpdateUIPanelPositions", function() if not moving then Apply() end end)
+	end
+	Apply()
+end
+
+local function Skin()
+	local frame = ProfessionsFrame
+	local page = frame and frame.CraftingPage
+	if not (page and ns.Look) then return end
+	-- one piece that is not as we know it leaves the others be
+	local function Piece(fn, f, ...)
+		if f then xpcall(fn, geterrorhandler(), f, ...) end
+	end
+	Piece(SkinWindow, frame, page)
+	Piece(Drag, frame)
+	Piece(SkinBar, page.RankBar)
+	Piece(SkinTabs, frame)
+	-- the others make theirs as the window opens
+	frame:HookScript("OnShow", function() C_Timer.After(0, function() Piece(SkinTabs, frame) end) end)
+	local list, form = page.RecipeList, page.SchematicForm
+	if list then
+		Unseen(list.Background, list.BackgroundNineSlice)
+		Piece(SkinPane, list, 3, 0, 3)
+		Piece(SkinInput, list.SearchBox)
+		Piece(SkinFilter, list.FilterDropdown)
+		Piece(SkinScroll, list.ScrollBar)
+		local box = list.ScrollBox
+		if box and ScrollUtil and ScrollUtil.AddInitializedFrameCallback then
+			ScrollUtil.AddInitializedFrameCallback(box, function(_, row) Piece(SkinRow, row) end, skinned)
+			if box:GetView() then box:ForEachFrame(function(row) Piece(SkinRow, row) end) end
+		end
+	end
+	if form then
+		Unseen(form.Background, form.MinimalBackground, form.NineSlice)
+		for _, r in ipairs({ form:GetRegions() }) do
+			if r:IsObjectType("Texture") and r.GetAtlas and r:GetAtlas() == "common-insideframe" then r:SetAlpha(0) end
+		end
+		Piece(SkinPane, form, PANE_L, PANE_R, 0)
+		if form.FavoriteButton then
+			hooksecurefunc(form, "Init", function() Star(form) end)
+			Star(form)
+		end
+		Piece(SkinTick, form.TrackRecipeCheckbox)
+	end
+	for _, key in ipairs({ "CreateAllButton", "CreateButton", "ViewGuildCraftersButton" }) do Piece(ns.SkinButton, page[key]) end
+	Piece(SkinInput, page.CreateMultipleInputBox)
+end
+
+RA.OnChange(function(event)
+	if event ~= "PLAYER_LOGIN" then return end
+	if EventUtil and EventUtil.ContinueOnAddOnLoaded then
+		EventUtil.ContinueOnAddOnLoaded("Blizzard_Professions", function()
+			xpcall(Widen, geterrorhandler())
+			Skin()
+		end)
 	end
 end)

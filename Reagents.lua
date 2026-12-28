@@ -32,6 +32,8 @@ local T = {
 	UNCHECKED = "(stock not seen yet)",
 	ALT = "Alt-click: waypoint and the map",
 	HOLD_ALT = "Hold Alt: where to get it",
+	CTRL = "Ctrl-click: its recipes",
+	READING = "Used in: still reading the recipes",
 	DROP = "Drop",
 	FISH_IN = "%s: caught in %s",
 }
@@ -101,6 +103,13 @@ local FISH_POOLS = {
 	[6358] = { 180582, 180664, 180682, 180750, 180900 },   -- Oily Blackmouth School
 	[6522] = { 180658 },                                   -- School of Deviate Fish
 	[13422] = { 180712 },                                  -- Stonescale Eel Swarm
+}
+-- Fish as cooked: caught and cooked, so never a mob's drop nor off a table
+-- (user, 2026-12-28). All that QuestieDB has a drop of.
+local COOKED_FISH = {
+	[787] = true, [4592] = true, [4593] = true,    -- Slitherskin Mackerel, Longjaw Mud Snapper, Bristle Whisker Catfish
+	[4594] = true, [6887] = true, [8364] = true,   -- Rockscale Cod, Spotted Yellowtail, Mithril Head Trout
+	[8957] = true,                                 -- Spinefin Halibut
 }
 local fishZones
 local function FishZones(item)
@@ -287,6 +296,19 @@ local function RawSpawns(kind, id)
 	if okc and type(t) == "table" then return t end
 end
 
+local function Faction()
+	local f = UnitFactionGroup("player")
+	return f == "Horde" and "H" or f == "Alliance" and "A" or nil
+end
+
+-- The other side's cities: no place there is ever offered (user, 2026-12-28:
+-- Stormwind to a Horde player).
+local CITIES = { [1453] = "A", [1455] = "A", [1457] = "A", [1454] = "H", [1456] = "H", [1458] = "H" }
+local function TheirCity(map)
+	local side, mine = CITIES[map], Faction()
+	return side ~= nil and mine ~= nil and side ~= mine
+end
+
 -- An NPC's or object's spawns as maps: { { map, x, y }, ... }. Every zone
 -- is in; one with very many (a herb's nodes) thinned evenly to 150. (The
 -- first 300 of the world held only Kalimdor's Peacebloom.)
@@ -301,7 +323,7 @@ local function Spawns(kind, id)
 	if type(spawns) == "table" then
 		for area, points in pairs(spawns) do
 			local map = MapOf(area)
-			if map and type(points) == "table" then
+			if map and type(points) == "table" and not TheirCity(map) then
 				local good = {}
 				for _, p in ipairs(points) do
 					if type(p) == "table" and p[1] and p[1] >= 0 then good[#good + 1] = p end
@@ -449,11 +471,6 @@ local function Endless(item, npc)
 end
 
 -- ------------------------------------------------------------ sources
-local function Faction()
-	local f = UnitFactionGroup("player")
-	return f == "Horde" and "H" or f == "Alliance" and "A" or nil
-end
-
 local function Friendly(npc, mine)
 	local f = Get("Npc", "friendlyToFaction", npc)
 	if not f or not mine then return true end
@@ -488,6 +505,15 @@ local function ZonePlace(map, pInst, pa, pb)
 	return { map, fx * 100, fy * 100, yards }
 end
 
+-- How often a node gives it, in % (user, 2026-12-28: a gem from a vein), from
+-- Data/Drops.lua; nil: always there (the ore, the herb), or not known.
+local function NodeChance(item, obj)
+	local d = ns.NodeDrops and ns.NodeDrops[item]
+	for i = 1, d and #d - 1 or 0, 2 do
+		if d[i] == obj then return d[i + 1] / 100 end
+	end
+end
+
 function R.Sources(item)
 	local out = {}
 	if not DB() then return out end
@@ -503,7 +529,8 @@ function R.Sources(item)
 		for _, obj in ipairs(nodes) do
 			local place = Nearest(Spawns("Object", obj), pInst, pa, pb)
 			if place and (not gather or (place[4] and (not gather.place[4] or place[4] < gather.place[4]))) then
-				gather = { kind = "gather", name = Get("Object", "name", obj), place = place, entity = "Object" }
+				gather = { kind = "gather", name = Get("Object", "name", obj), place = place, entity = "Object",
+					rate = NodeChance(item, obj) }
 			end
 		end
 		if gather then
@@ -527,7 +554,8 @@ function R.Sources(item)
 		local rows = {}
 		for _, map in ipairs(zones) do
 			local pts = spots[map] or {}
-			local place = pts[1] and Nearest(pts, pInst, pa, pb) or ZonePlace(map, pInst, pa, pb)
+			local place = not TheirCity(map)
+				and (pts[1] and Nearest(pts, pInst, pa, pb) or ZonePlace(map, pInst, pa, pb))
 			if place then
 				rows[#rows + 1] = { name = RA.ZoneName(map) or tostring(map), place = place, spawns = pts,
 					pools = pts[1] and #pts or nil }
@@ -572,6 +600,11 @@ function R.Sources(item)
 		return out
 	end
 
+	if COOKED_FISH[item] then
+		out.limited = limited
+		return out
+	end
+
 	-- picked from an object (not a chest): the nearest
 	local gather, objs = nil, {}
 	for _, obj in ipairs(not cloth and Get("Item", "objectDrops", item) or {}) do
@@ -592,12 +625,14 @@ function R.Sources(item)
 	local drop
 	local npcs = gather and {} or DropNpcs(item) or cloth and ClothMobs(item) or Get("Item", "npcDrops", item) or {}
 	local suitable = {}
-	-- never a town's people, friendly to your side
+	-- never a town's people, friendly to your side; nor the other side's for
+	-- what a profession makes, where forever-db knows no drop (user,
+	-- 2026-12-28: a waitress of Lakeshire for a cooked fish)
 	do
-		local fight = {}
+		local fight, made = {}, R.Made(item) and not DropNpcs(item)
 		for _, npc in ipairs(npcs) do
 			local f = mine and Get("Npc", "friendlyToFaction", npc)
-			if not (type(f) == "string" and f:find(mine, 1, true)) then fight[#fight + 1] = npc end
+			if not (type(f) == "string" and (f:find(mine, 1, true) or made and f ~= "")) then fight[#fight + 1] = npc end
 		end
 		npcs = fight
 	end
@@ -685,10 +720,10 @@ end
 -- Names no wider than what is under them (user, 2026-12-25): Lvl, %, Dist.
 local HEADS = {
 	vendor = { { "name", "Vendor" }, { "zone", "Zone" }, { "dist", "Dist" } },
-	gather = { { "name", "Node" }, { "zone", "Zone" }, { "dist", "Dist" } },
-	drop = { { "name", "Mob" }, { "levels", "Lvl" }, { "rate", "%" }, { "zone", "Zone" }, { "dist", "Dist" } },
+	gather = { { "name", "Node" }, { "rate", "%" }, { "zone", "Zone" }, { "dist", "Dist" } },
+	drop = { { "name", "Drop" }, { "levels", "Lvl" }, { "rate", "%" }, { "zone", "Zone" }, { "dist", "Dist" } },
 	fish = { { "name", "Zone" }, { "pools", "Spots" }, { "dist", "Dist" } },
-	craft = { { "name", "" }, { "count", "Qty" }, { "price", "Price" } },   -- the first: "Alchemy 130"
+	used = { { "name", "Used in" }, { "recipes", "Recipes" }, { "range", "Level" } },
 }
 
 -- how far, or the continent's name when it is another one
@@ -760,20 +795,30 @@ end
 
 -- How it is made (user, 2026-12-26: "which profession, what skill, which
 -- reagents, how many of each and their price"): one's price, as the
--- profession window has it (ReagentCost.lua).
-local function CraftTable(e)
-	local rows, priced = {}, false
-	local parts = R.Parts(e.spell, e.creates)
+-- profession window has it (ReagentCost.lua). Not in the tooltip any more but
+-- in the window of a Ctrl-click (user, 2026-12-28).
+function R.HowMade(item)
+	local e = MadeBy(item)
+	if not e then return end
+	local parts, list = R.Parts(e.spell, e.creates), {}
 	for i, r in ipairs(parts and parts.reagents or {}) do
-		local price = RA.ReagentPrice and RA.ReagentPrice(r[1])
-		priced = priced or price ~= nil
-		rows[i] = { name = R.ItemLabel(r[1]), count = tostring(r[2]), price = price and R.Coins(price) or DIM .. "-|r" }
+		list[i] = { item = r[1], count = r[2], price = RA.ReagentPrice and RA.ReagentPrice(r[1]) }
 	end
-	local name, qty, cost = unpack(HEADS.craft)
-	local heads = { { name[1], RA.ProfessionName(e.prof) .. (e.skill and " " .. e.skill or "") } }
-	if rows[1] then heads[2] = qty end
-	if priced then heads[3] = cost end
-	return { heads = heads, rows = rows }
+	return { prof = e.prof, skill = e.skill, reagents = list }
+end
+
+-- What it goes into, a profession a row (user, 2026-12-28): how many recipes,
+-- from which skill to which. Yours first and white, the others grey.
+local function UsedTable(used)
+	local rows = {}
+	for i, g in ipairs(used) do
+		local icon = RA.ProfessionIcon(g.prof)
+		local name = RA.ProfessionName(g.prof)
+		-- no line of its own between yours and the others (user, 2026-12-28)
+		rows[i] = { name = (icon and "|T" .. icon .. ":14|t " or "") .. (g.mine and name or GREY .. name .. "|r"),
+			recipes = tostring(#g.recipes), range = R.Range(g) }
+	end
+	return { heads = HEADS.used, rows = rows }
 end
 
 -- The cells sit on blank lines the tooltip keeps for them; they go when it
@@ -782,7 +827,12 @@ local GAP = 10   -- between columns: twice PADX, the same room in each
 local function Unwide(tip)
 	if tip.raWide and tip.SetMinimumWidth then tip:SetMinimumWidth(0) end
 	tip.raWide = nil
-	if tip.raBg then tip.raBg:Hide() end
+	if tip.raBg and tip.raBg:IsShown() then
+		tip.raBg:Hide()
+		-- the frame gold still where the small table of prices is
+		local prices = AssistantTipTable and AssistantTipTable.Width and AssistantTipTable.Width(tip) or 0
+		if prices == 0 and tip.NineSlice and tip.NineSlice.SetBorderColor then tip.NineSlice:SetBorderColor(1, 1, 1, 1) end
+	end
 end
 
 local function Pool(tip)
@@ -839,7 +889,7 @@ end
 -- The table's look: the head on a dark band, a line between columns and
 -- between rows, a frame round it (user, 2026-12-13: "a table, literally").
 local PADX = 5
-local LINE = { 0.55, 0.47, 0.25, 0.7 }
+local LINE = { 0.12, 0.22, 0.25, 1 }
 local function Grid(tip, firstLine, lastLine, x, total, offset)
 	local top, bottom = firstLine, lastLine
 	local L, R = offset - PADX, offset + total + PADX
@@ -850,15 +900,15 @@ local function Grid(tip, firstLine, lastLine, x, total, offset)
 		tx:SetWidth(R - L)
 	end
 	-- the head's band
-	local band = NewTex(tip, 0.3, 0.24, 0.05, 0.85, "BORDER")
-	band:SetPoint("TOPLEFT", top, "TOPLEFT", L, 2)
-	band:SetPoint("BOTTOMLEFT", top, "BOTTOMLEFT", L, -2)
+	local band = NewTex(tip, 0.060, 0.125, 0.160, 1, "BORDER")
+	band:SetPoint("TOPLEFT", top, "TOPLEFT", L, 1)
+	band:SetPoint("BOTTOMLEFT", top, "BOTTOMLEFT", L, -1)
 	band:SetWidth(R - L)
 	-- rows: above the first, under each
-	HLine(top, "TOPLEFT", 2)
+	HLine(top, "TOPLEFT", 1)
 	local i = top
 	while true do
-		HLine(i, "BOTTOMLEFT", -2)
+		HLine(i, "BOTTOMLEFT", -1)
 		if i == bottom then break end
 		i = i.raNext
 	end
@@ -869,8 +919,8 @@ local function Grid(tip, firstLine, lastLine, x, total, offset)
 	for _, ex in ipairs(edges) do
 		local tx = NewTex(tip, LINE[1], LINE[2], LINE[3], LINE[4], "ARTWORK")
 		tx:SetWidth(1)
-		tx:SetPoint("TOPLEFT", top, "TOPLEFT", ex, 2)
-		tx:SetPoint("BOTTOMLEFT", bottom, "BOTTOMLEFT", ex, -2)
+		tx:SetPoint("TOPLEFT", top, "TOPLEFT", ex, 1)
+		tx:SetPoint("BOTTOMLEFT", bottom, "BOTTOMLEFT", ex, -1)
 	end
 end
 
@@ -890,6 +940,22 @@ local function Thin(tip, n)
 	fs:SetFontObject(thinFont)
 end
 
+-- A row's line, a little higher than its words (user, 2026-12-28: neat tables)
+local rowFont
+local function Row(tip, n)
+	local fs = _G[tip:GetName() .. "TextLeft" .. n]
+	if not (fs and CreateFont) then return end
+	if not rowFont then
+		rowFont = CreateFont("RecipeAssistantRowFont")
+		local file, size
+		if GameTooltipText then file, size = GameTooltipText:GetFont() end
+		rowFont:SetFont(file or STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF", (size or 12) + 4, "")
+	end
+	tip.raThin = tip.raThin or {}
+	tip.raThin[#tip.raThin + 1] = { fs, fs:GetFontObject() }
+	fs:SetFontObject(rowFont)
+end
+
 -- A hint's line in small grey letters (user, 2026-12-13: "small grey,
 -- unobtrusive"): its own font put back when the tooltip clears, as Thin's
 local function Small(tip, n)
@@ -898,6 +964,15 @@ local function Small(tip, n)
 	tip.raThin = tip.raThin or {}
 	tip.raThin[#tip.raThin + 1] = { fs, fs:GetFontObject() }
 	fs:SetFontObject(GameTooltipTextSmall)
+end
+
+-- A line as large as the tooltip's first
+local function Heading(tip, n)
+	local fs = _G[tip:GetName() .. "TextLeft" .. n]
+	if not (fs and GameTooltipHeaderText) then return end
+	tip.raThin = tip.raThin or {}
+	tip.raThin[#tip.raThin + 1] = { fs, fs:GetFontObject() }
+	fs:SetFontObject(GameTooltipHeaderText)
 end
 
 -- Not see-through while it holds a table (user, 2026-12-13: "I see what
@@ -909,9 +984,11 @@ local function Opaque(tip)
 		tip.raBg:SetPoint("TOPLEFT", tip, "TOPLEFT", 3, -3)
 		tip.raBg:SetPoint("BOTTOMRIGHT", tip, "BOTTOMRIGHT", -3, 3)
 	end
-	local c = TOOLTIP_DEFAULT_BACKGROUND_COLOR
-	tip.raBg:SetColorTexture(c and c.r or 0.09, c and c.g or 0.09, c and c.b or 0.19, 1)
+	-- the ground and the frame's gold of our windows, not the game's blue
+	-- (user, 2026-12-28)
+	tip.raBg:SetColorTexture(0.020, 0.071, 0.098, 1)
 	tip.raBg:Show()
+	if tip.NineSlice and tip.NineSlice.SetBorderColor then tip.NineSlice:SetBorderColor(0.76, 0.54, 0.16, 1) end
 end
 
 -- Measure: the cells made, each column's width; the table's width back.
@@ -925,7 +1002,7 @@ local function Measure(tip, t)
 			local fs = NewCell(tip)
 			local text = li == 1 and h[2] or line[h[1]]
 			fs:SetText(text)
-			if li == 1 then fs:SetTextColor(1, 0.82, 0) elseif ci == 1 then fs:SetTextColor(1, 1, 1)
+			if li == 1 then fs:SetTextColor(1, 0.80, 0.39) elseif ci == 1 then fs:SetTextColor(1, 1, 1)
 			else fs:SetTextColor(0.85, 0.85, 0.85) end
 			widths[ci] = math.max(widths[ci] or 0, fs:GetStringWidth())
 			made[li][ci] = fs
@@ -934,7 +1011,8 @@ local function Measure(tip, t)
 	t.lines, t.made, t.widths = lines, made, widths
 	local total = 0
 	for ci = 1, #t.heads do total = total + widths[ci] + (ci < #t.heads and GAP or 0) end
-	return total + PADX * 2
+	t.need = total + PADX * 2
+	return t.need
 end
 
 -- The tooltip as wide as the table, inset at each side, and no more. The game
@@ -942,25 +1020,36 @@ end
 -- edges too only if it came out narrower.
 local function Widen(tip, need, inset)
 	local full = need + inset * 2
+	-- the game's tooltip can keep its width secret: then as if it were too narrow
+	local function Under(w)
+		local now = tip:GetWidth()
+		return Secret(now) or now < w
+	end
 	if tip.SetMinimumWidth then
 		tip.raWide = true
 		tip:SetMinimumWidth(need)
 		tip:Show()
-		if tip:GetWidth() < full - 0.5 then
+		if Under(full - 0.5) then
 			tip:SetMinimumWidth(full)
 			tip:Show()
 		end
 	end
-	if tip:GetWidth() < full then tip:SetWidth(full) end
+	if Under(full) then tip:SetWidth(full) end
 end
 
+-- numbers at their column's right edge (user, 2026-12-28)
+local RIGHT = { rate = true, price = true, recipes = true, levels = true, range = true, dist = true,
+	skill = true, craft = true, vendor = true, total = true, recipe = true }
 -- Place, from line `first`: each column as wide as what is in it, no more,
 -- also in a wider tooltip (user, 2026-12-25: no empty room in the columns).
-local function Place(tip, t, first, offset)
+-- wide: tables one under another all as wide as the widest (user, 2026-12-28:
+-- neat), the names take the room.
+local function Place(tip, t, first, offset, wide)
 	local name = tip:GetName()
 	offset = offset or 0
 	local lines, made, widths = t.lines, t.made, t.widths
 	local n = #t.heads
+	if wide and wide > t.need then widths[1] = widths[1] + wide - t.need end
 	local x, total = {}, 0
 	for ci = 1, n do
 		x[ci] = total + offset
@@ -970,12 +1059,17 @@ local function Place(tip, t, first, offset)
 		local anchor = _G[name .. "TextLeft" .. (first + li - 1)]
 		anchor.raNext = _G[name .. "TextLeft" .. (first + li)]
 		for ci, fs in ipairs(made[li]) do
-			-- every column's text at its left, the same way in from its line
-			-- (user, 2026-12-13)
+			-- the text at its column's left, the same way in from its line
+			-- (user, 2026-12-13), or at its right (RIGHT)
 			-- a little over its text, in the room before the line: never cut
 			fs:SetWidth(widths[ci] + PADX - 1)
-			fs:SetJustifyH("LEFT")
-			fs:SetPoint("LEFT", anchor, "LEFT", x[ci], 0)
+			if RIGHT[t.heads[ci][1]] then
+				fs:SetJustifyH("RIGHT")
+				fs:SetPoint("RIGHT", anchor, "LEFT", x[ci] + widths[ci], 0)
+			else
+				fs:SetJustifyH("LEFT")
+				fs:SetPoint("LEFT", anchor, "LEFT", x[ci], 0)
+			end
 		end
 	end
 	Grid(tip, _G[name .. "TextLeft" .. first], _G[name .. "TextLeft" .. (first + #lines - 1)], x, total, offset)
@@ -989,13 +1083,20 @@ local cache = {}
 -- 2026-12-13: "I never asked to keep pulling it").
 local function Cached(item)
 	local c = cache[item]
-	if c then return c end
+	if c then
+		-- the recipes are read little by little after the login: looked again
+		-- till all are (user, 2026-12-28: no "Used in" right after a reload)
+		if c.reading then c.used, c.reading = R.UsedIn(item), R.Reading() end
+		return c
+	end
 	local sources = R.Sources(item)
+	sources.used, sources.reading = R.UsedIn(item), R.Reading()
 	cache[item] = sources
 	return sources
 end
 
 local shownItem   -- the item whose tooltip carries our lines, for Alt-click
+local usedItem    -- the one whose tooltip has recipes to show, for Ctrl-click
 
 -- A reagent by its class, or any item shown from a profession window: the
 -- owner or one of its parents is named so (Forever's window is not the old
@@ -1005,7 +1106,7 @@ local shownItem   -- the item whose tooltip carries our lines, for Alt-click
 -- what a recipe makes (our catalog), and what a recipe takes, as seen in a
 -- profession window (kept for all characters).
 local products
-local function Craft(item)
+function R.Made(item)
 	if not products then
 		products = {}
 		for _, list in pairs(ns.Catalog or {}) do
@@ -1014,7 +1115,10 @@ local function Craft(item)
 			end
 		end
 	end
-	return products[item] or (RecipeAssistantReagents and RecipeAssistantReagents[item]) or false
+	return products[item] == true
+end
+local function Craft(item)
+	return R.Made(item) or (RecipeAssistantReagents and RecipeAssistantReagents[item]) or false
 end
 
 local function ItemOfLink(link)
@@ -1070,7 +1174,7 @@ local function LearnReagents()
 end
 
 local function Relevant(tip, item)
-	if IsReagentClass(item) or Craft(item) or FishZones(item) then return true end
+	if IsReagentClass(item) or Craft(item) or FishZones(item) or R.IsUsed(item) then return true end
 	local frame = tip.GetOwner and tip:GetOwner()
 	for _ = 1, 8 do
 		if not frame then break end
@@ -1100,7 +1204,7 @@ local PLACES = {
 	{ "tipBags", { "ContainerFrame", "BankFrame", "BagAssistantBankView" } },
 	-- The addon's own window, its list and the world map's: always (user,
 	-- 2026-12-20, 2026-12-24).
-	{ true, { "RecipeAssistantFrame", "RecipeAssistantList", "RecipeAssistantMapPanel" } },
+	{ true, { "RecipeAssistantFrame", "RecipeAssistantList", "RecipeAssistantUsed", "RecipeAssistantMapPanel" } },
 }
 local function Always(tip)
 	local db = ns.RA and ns.RA.db
@@ -1128,32 +1232,53 @@ end
 
 function R.OnTooltipItem(tip, item)
 	if not (item and Relevant(tip, item)) then return end
-	local sources, craft = Cached(item), MadeBy(item)
-	if not (sources[1] or sources.limited or craft) then return end
+	local sources = Cached(item)
+	local used = sources.used
+	local recipes = used or MadeBy(item)
+	if not (sources[1] or sources.limited or recipes) then return end
 	if not tip:GetName() then return end
+	if recipes and tip == GameTooltip then usedItem = item end
 	Pool(tip)
+	local function Hint(line)
+		tip:AddLine(GREY .. line .. "|r", 1, 1, 1)
+		Small(tip, tip:NumLines())
+	end
 	-- without Alt only how to see them (user, 2026-12-13: "you can't guess
 	-- Alt")
 	if not (AltOnly() or Always(tip)) then
-		tip:AddLine(GREY .. T.HOLD_ALT .. "|r", 1, 1, 1)
-		Small(tip, tip:NumLines())
+		Hint(recipes and T.HOLD_ALT .. "    " .. T.CTRL or T.HOLD_ALT)
 		tip:Show()
 		return
 	end
-	-- apart from the game's own lines (user, 2026-12-13)
+	-- apart from the game's own lines (user, 2026-12-13); right under the small
+	-- table of prices (Auction House Assistant, Bag Assistant) less room does
+	local under = AssistantTipTable and AssistantTipTable.IsLast(tip)
 	tip:AddLine(" ")
+	if under then Thin(tip, tip:NumLines()) end
 	local tables, shown = {}, 0
+	-- not blank at the tooltip's end: it leaves blank lines out of its height
+	local function Gap()
+		tip:AddLine("\194\160")
+		Thin(tip, tip:NumLines())
+	end
 	local function Add(t)
 		t.first = tip:NumLines() + 1
-		for _ = 0, #t.rows do tip:AddLine(" ") end
-		-- room under it as wide as the tooltip's own bottom edge, a
-		-- thin line, not a whole one (user, 2026-12-13)
-		tip:AddLine(" ")
-		Thin(tip, tip:NumLines())
+		for _ = 0, #t.rows do
+			tip:AddLine(" ")
+			Row(tip, tip:NumLines())
+		end
+		Gap()
 		tables[#tables + 1] = t
 	end
-	if craft then Add(CraftTable(craft)) end
-	for _, s in ipairs(sources) do
+	-- where it goes first, where it comes from under that; what a click does
+	-- right under the table it is about (user, 2026-12-28)
+	local from = sources[1] or sources.limited
+	local reading = sources.reading and not used and IsReagentClass(item)
+	if used then Add(UsedTable(used)) elseif reading then tip:AddLine(GREY .. T.READING .. "|r", 1, 1, 1) end
+	if recipes then Hint(T.CTRL) end
+	if (recipes or reading) and from then Gap() end
+	local place = sources[1] and sources[1].place
+	for i, s in ipairs(sources) do
 		if shown < 2 then
 			shown = shown + 1
 			if s.kind == "quest" then
@@ -1161,27 +1286,34 @@ function R.OnTooltipItem(tip, item)
 			elseif HEADS[s.kind] then
 				Add(Table(s))
 			end
+			-- the click goes to the first one's place
+			if i == 1 and place then
+				Hint(T.ALT)
+				if sources[2] then Gap() end
+			end
 		end
 	end
 	if sources.limited then tip:AddLine(GREY .. T.LIMITED .. "|r", 1, 1, 1) end
-	if sources[1] and sources[1].place then
-		tip:AddLine(GREY .. T.ALT .. "|r", 1, 1, 1)
-		Small(tip, tip:NumLines())
-		if tip == GameTooltip then shownItem = item end
-	end
+	if place and tip == GameTooltip then shownItem = item end
 	tip:Show()
+	-- all as wide as the widest, the small one of prices too
+	local prices = AssistantTipTable and AssistantTipTable.Fit and AssistantTipTable
 	local need = 0
 	for _, t in ipairs(tables) do need = math.max(need, Measure(tip, t)) end
+	if need > 0 and prices then need = math.max(need, prices.Width(tip)) end
 	local left = _G[tip:GetName() .. "TextLeft1"]
 	local inset = left and left:GetLeft() and tip:GetLeft() and (left:GetLeft() - tip:GetLeft()) or 10
 	-- wide enough for the table, also when another addon adds a line later
-	if need > 0 then Widen(tip, need, inset) end
+	if need > 0 then
+		if prices then prices.Fit(tip, need) end
+		Widen(tip, need, inset)
+	end
 	if #tables > 0 then
 		tip.raStale = false
 		Opaque(tip)
 		-- its frame on the line the text above starts from
 		-- (user, 2026-12-13: "the same indent as the text above")
-		for _, t in ipairs(tables) do Place(tip, t, t.first, PADX) end
+		for _, t in ipairs(tables) do Place(tip, t, t.first, PADX, need) end
 	end
 end
 
@@ -1227,7 +1359,7 @@ function R.Go(item)
 	-- the waypoint there, so the arrow points at what you Alt-clicked last
 	-- (user, 2026-12-13), and the map with the dots; the game's own marker is
 	-- kept off a map that shows our dots ("that marker is plainly too much")
-	RA.Waypoint(s.place[1], s.place[2], s.place[3], s.name)
+	RA.Waypoint(s.place[1], s.place[2], s.place[3], s.name, true)
 	if map then map.Show(item, s) end
 	return true
 end
@@ -1525,6 +1657,18 @@ local function AhPrice(item)
 	local ok, v = pcall(api.GetAuctionPriceByItemID, "ProfessionsAssistant", item)
 	return ok and type(v) == "number" and v > 0 and v or nil
 end
+-- What it sells for, one: the lowest, how many are on sale at it, the median,
+-- how many at that; the same prices as in its tooltip (user, 2026-12-28).
+-- Without Auction House Assistant only the lowest.
+local function Market(item)
+	local ours = AuctionHouseAssistant_Price
+	if ours then
+		local ok, median, low, _, nLow, nMedian = pcall(ours, item, (select(2, C_Item.GetItemInfo(item))))
+		if ok and low then return low, nLow, median, nMedian end
+	end
+	local low = AhPrice(item)
+	return low and (ours and math.max(1, low - 1) or low) or nil
+end
 local function AhTrend(item)
 	local fn = AuctionHouseAssistant_MarketTrend
 	if type(fn) ~= "function" then return nil end
@@ -1749,7 +1893,8 @@ local function DrawNode()
 	if not tip:IsShown() or tip.raNode or tip:GetUnit() or tip:GetOwner() ~= UIParent then return end
 	if tip.GetItem and tip:GetItem() then return end
 	local first = _G.GameTooltipTextLeft1
-	local item = first and NodeItem(first:GetText())
+	local text = first and first:GetText()
+	local item = not Secret(text) and text and NodeItem(text)
 	if not item then return end
 	local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 	local sell = info and select(11, info(item))
@@ -1787,7 +1932,7 @@ local function SameColumns(tip, ts)
 	for _, t in ipairs(ts) do for _, h in ipairs(t.heads) do has[h[1]] = true end end
 	for _, t in ipairs(ts) do
 		local title, heads = t.heads[1][2], {}
-		for _, h in ipairs(LOOT_HEADS) do
+		for _, h in ipairs(t.order or LOOT_HEADS) do
 			if has[h[1]] then heads[#heads + 1] = h[1] == "name" and { "name", title } or h end
 		end
 		t.heads = heads
@@ -1804,7 +1949,8 @@ local function SameColumns(tip, ts)
 end
 
 -- One table or more, one under another, each under a thin gap, all as
--- wide as the widest (a mob's: its profession drops, then the rest).
+-- wide as the widest (a mob's: its profession drops, then the rest). A table's
+-- own lines over it: above, { { text, r, g, b }, ... }, the first a heading.
 function R.DrawLoot(tip, ...)
 	local ts = { ... }
 	do
@@ -1813,8 +1959,23 @@ function R.DrawLoot(tip, ...)
 		for k, t in ipairs(ts) do
 			tip:AddLine(" ")
 			Thin(tip, tip:NumLines())
+			for i, l in ipairs(t.above or {}) do
+				if i == 1 then   -- clear of the table before it
+					tip:AddLine(" ")
+					Thin(tip, tip:NumLines())
+				end
+				tip:AddLine(l[1], l[2], l[3], l[4])
+				if i == 1 then Heading(tip, tip:NumLines()) end
+			end
+			if t.above then
+				tip:AddLine(" ")
+				Thin(tip, tip:NumLines())
+			end
 			firsts[k] = tip:NumLines() + 1
-			for _ = 0, #t.rows do tip:AddLine(" ") end
+			for _ = 0, #t.rows do
+				tip:AddLine(" ")
+				Row(tip, tip:NumLines())
+			end
 		end
 		-- the last line not blank: the tooltip leaves blank lines at its end
 		-- out of its height, and cut the table (user, 2026-12-13)
@@ -1840,6 +2001,39 @@ local function GreyUpTo(level)
 	if level <= 39 then return level - 5 - math.floor(level / 10) end
 	if level <= 59 then return level - 1 - math.floor(level / 5) end
 	return level - 9
+end
+
+-- Of a mob's spawns on one map, the densest spot: the point with most others
+-- near it, then the middle of those (no more than 40 looked at). taken: spots
+-- already used, { { x, y } }: one of them only when there is no other.
+local SPOT, APART = 6, 2
+local function Densest(pts, taken)
+	local step = math.max(1, #pts / 40)
+	local best, bestN = nil, -math.huge
+	local function Used(x, y)
+		for _, t in ipairs(taken or {}) do
+			if math.abs(t[1] - x) < APART and math.abs(t[2] - y) < APART then return true end
+		end
+		return false
+	end
+	local i = 1
+	while i <= #pts do
+		local p, n = pts[math.floor(i)], 0
+		for _, q in ipairs(pts) do
+			if math.abs(q[2] - p[2]) + math.abs(q[3] - p[3]) < SPOT then n = n + 1 end
+		end
+		if Used(p[2], p[3]) then n = n - 1000 end
+		if n > bestN then best, bestN = p, n end
+		i = i + step
+	end
+	local sx, sy, sn = 0, 0, 0
+	for _, q in ipairs(pts) do
+		if math.abs(q[2] - best[2]) + math.abs(q[3] - best[3]) < SPOT then
+			sx, sy, sn = sx + q[2], sy + q[3], sn + 1
+		end
+	end
+	if Used(sx / sn, sy / sn) then return best[2], best[3] end
+	return sx / sn, sy / sn
 end
 
 local FARM_TOP, FARM_ABOVE = 10, 3
@@ -1872,25 +2066,7 @@ function R.ZoneFarm(map)
 				local pts = {}
 				for _, p in ipairs(Spawns("Npc", npc)) do if p[1] == map then pts[#pts + 1] = p end end
 				if pts[1] then
-					-- the densest spot: the point with most others near it,
-					-- then the middle of those (no more than 40 looked at)
-					local step = math.max(1, #pts / 40)
-					local best, bestN = nil, -1
-					local i = 1
-					while i <= #pts do
-						local p, n = pts[math.floor(i)], 0
-						for _, q in ipairs(pts) do
-							if math.abs(q[2] - p[2]) + math.abs(q[3] - p[3]) < 6 then n = n + 1 end
-						end
-						if n > bestN then best, bestN = p, n end
-						i = i + step
-					end
-					local sx, sy, sn = 0, 0, 0
-					for _, q in ipairs(pts) do
-						if math.abs(q[2] - best[2]) + math.abs(q[3] - best[3]) < 6 then
-							sx, sy, sn = sx + q[2], sy + q[3], sn + 1
-						end
-					end
+					local x, y = Densest(pts)
 					-- its loot's biggest price move, as the coin's label (none in grey)
 					local trend
 					for _, e in ipairs(list) do
@@ -1899,13 +2075,118 @@ function R.ZoneFarm(map)
 						end
 					end
 					out[#out + 1] = { npc = npc, name = Get("Npc", "name", npc) or ("#" .. npc), lo = lo, hi = hi,
-						perKill = perKill, list = list, map = map, x = sx / sn, y = sy / sn, count = #pts, trend = trend }
+						perKill = perKill, list = list, map = map, x = x, y = y, count = #pts, trend = trend }
 				end
 			end
 		end
 	end
 	table.sort(out, function(a, b) return a.perKill > b.perKill end)
 	for k = #out, FARM_TOP + 1, -1 do out[k] = nil end
+	return out
+end
+
+-- ------------------------------------------------------------ recipes from mobs, by zone
+-- For the map (MapPins.lua; user, 2026-12-28: some 1500 kinds of mobs drop
+-- recipes, so a zone is chosen first). wanted: RA.UnknownDrops.
+local foe = {}   -- npc -> can be killed by your side
+local function Foe(npc)
+	if foe[npc] == nil then
+		local mine = Faction()
+		local f = mine and Get("Npc", "friendlyToFaction", npc)
+		foe[npc] = not (type(f) == "string" and f:find(mine, 1, true))
+	end
+	return foe[npc]
+end
+
+-- The zones: { { map, name, now, later } }, how many of the wanted recipes
+-- drop there; by level.
+function R.DropZoneList(wanted)
+	local out = {}
+	if not DB() then return out end
+	for map, npcs in pairs(lootByMap) do
+		local info = C_Map.GetMapInfo(map)
+		-- zones only: no dungeon has places on a map
+		local zone = info and info.mapType == (Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3)
+			and not TheirCity(map)
+		local name, seen, now, later = zone and RA.ZoneName(map), {}, 0, 0
+		for _, npc in ipairs(name and npcs or {}) do
+			for item in pairs(loot[npc] or {}) do
+				local r = wanted[item]
+				if r and not seen[item] and Foe(npc) then
+					seen[item] = true
+					if r.status == "now" then now = now + 1 else later = later + 1 end
+				end
+			end
+		end
+		if now + later > 0 then
+			-- the continent it lies on
+			local up, T = info, Enum and Enum.UIMapType and Enum.UIMapType.Continent or 2
+			while up and up.mapType ~= T do
+				up = (up.parentMapID or 0) > 0 and C_Map.GetMapInfo(up.parentMapID) or nil
+				if up and up.mapType < T then up = nil end
+			end
+			local low, high = RA.ZoneLevels(map)
+			out[#out + 1] = { map = map, name = name, now = now, later = later, land = up and up.name or nil,
+				low = low, high = high }
+		end
+	end
+	table.sort(out, function(a, b)
+		-- by level, those without one (cities) last (user, 2026-12-28)
+		if (a.low or 999) ~= (b.low or 999) then return (a.low or 999) < (b.low or 999) end
+		if (a.high or 999) ~= (b.high or 999) then return (a.high or 999) < (b.high or 999) end
+		return a.name < b.name
+	end)
+	return out
+end
+
+-- One zone's mobs that drop them, a point each: { npc, name, map, x, y, now,
+-- spawns, zones = { names of the others it lives in }, recipes = { { spell,
+-- recipe, prof, name, status, chance } } }, the chance in % or nil.
+-- rest: called after each mob, to leave the frame for a while (MapPins.lua).
+function R.DropPoints(map, wanted, rest)
+	local out, taken = {}, {}
+	if not DB() then return out end
+	for _, npc in ipairs(lootByMap[map] or {}) do
+		if rest then rest() end
+		local recipes, now = {}, false
+		for item, chance in pairs(loot[npc] or {}) do
+			local r = wanted[item]
+			if r then
+				recipes[#recipes + 1] = { spell = r.spell, recipe = r.recipe, prof = r.prof, name = r.name,
+					status = r.status, chance = chance or OwnChance(npc, item) or nil }
+				now = now or r.status == "now"
+			end
+		end
+		if recipes[1] and Foe(npc) then
+			local pts, zones, seen = {}, {}, { [map] = true }
+			for _, p in ipairs(Spawns("Npc", npc)) do
+				if p[1] == map then pts[#pts + 1] = p
+				elseif not seen[p[1]] then
+					seen[p[1]] = true
+					zones[#zones + 1] = RA.ZoneName(p[1])
+				end
+			end
+			if pts[1] then
+				table.sort(recipes, function(a, b)
+					if (a.status == "now") ~= (b.status == "now") then return a.status == "now" end
+					if (a.chance or 0) ~= (b.chance or 0) then return (a.chance or 0) > (b.chance or 0) end
+					return a.name < b.name
+				end)
+				table.sort(zones)
+				out[#out + 1] = { kind = "drops", npc = npc, name = Get("Npc", "name", npc) or ("#" .. npc), map = map,
+					zone = map, now = now, spawns = pts, zones = zones, recipes = recipes }
+			end
+		end
+	end
+	-- the ones with something to learn now get their best spot first
+	table.sort(out, function(a, b)
+		if a.now ~= b.now then return a.now end
+		return a.npc < b.npc
+	end)
+	for _, p in ipairs(out) do
+		p.x, p.y = Densest(p.spawns, taken)
+		taken[#taken + 1] = { p.x, p.y }
+	end
 	return out
 end
 
@@ -1929,6 +2210,7 @@ local function Hook()
 		end
 		local t0 = debugprofilestop and debugprofilestop() or 0
 		tip.raStale = true
+		if tip == GameTooltip then usedItem = nil end
 		-- the last item's cells away first: moving from one bag slot to the
 		-- next, the tooltip may neither hide nor clear in between
 		if tip.raClear then tip.raClear() end
@@ -1947,7 +2229,7 @@ local function Hook()
 			if tip and tip.HookScript then tip:HookScript("OnTooltipSetItem", function(self) post(self) end) end
 		end
 	end
-	GameTooltip:HookScript("OnHide", function() shownItem = nil wipe(cache) end)
+	GameTooltip:HookScript("OnHide", function() shownItem, usedItem = nil, nil wipe(cache) end)
 	if ItemRefTooltip then ItemRefTooltip:HookScript("OnHide", function() wipe(cache) end) end
 
 	-- Alt pressed or let go over an item: its tooltip set again, so the
@@ -1980,14 +2262,27 @@ local function Hook()
 		if GetTime() - last < 0.3 then return end
 		if R.Go(item) then last = GetTime() end
 	end
+	-- Ctrl-click the same way: all its recipes (UI.lua). Not with the mailbox
+	-- open: Bag Assistant sends the item with it.
+	local function CtrlOnly()
+		return IsControlKeyDown() and not IsAltKeyDown() and not IsShiftKeyDown()
+			and not (MailFrame and MailFrame:IsShown())
+	end
 	if type(HandleModifiedItemClick) == "function" then
 		hooksecurefunc("HandleModifiedItemClick", function(link)
+			local item = CtrlOnly() and ItemOf(link)
+			if item then ns.UI.ShowUsed(item) end
 			if IsAltKeyDown() and not IsShiftKeyDown() and not IsControlKeyDown() then go(ItemOf(link)) end
 		end)
 	end
 	local f = CreateFrame("Frame")
 	if pcall(f.RegisterEvent, f, "GLOBAL_MOUSE_DOWN") then
 		f:SetScript("OnEvent", function(_, _, button)
+			if button == "LeftButton" and usedItem and GameTooltip:IsShown() and CtrlOnly() then
+				local owner = GameTooltip:GetOwner()
+				if owner and owner.IsMouseOver and owner:IsMouseOver() then ns.UI.ShowUsed(usedItem) end
+				return
+			end
 			if button ~= "LeftButton" or not IsAltKeyDown() or IsShiftKeyDown() or IsControlKeyDown() then return end
 			if not (shownItem and GameTooltip:IsShown()) then return end
 			local owner = GameTooltip:GetOwner()
@@ -2204,21 +2499,99 @@ local function Parts(spell, made)
 end
 R.Parts = Parts
 
--- your learned recipes that make an item; prof: one profession's only
-local function KnownRecipes(prof)
-	local out = {}
-	for id in pairs(RA.Skills and RA.Skills() or {}) do
-		if not prof or id == prof then
-			for _, e in ipairs((ns.Catalog or {})[id] or {}) do
-				if e.creates and e.spell and RA.Known(e.spell) then
-					out[#out + 1] = { prof = id, spell = e.spell, creates = e.creates }
+-- Where a reagent goes, in any profession, yours or not (user, 2026-12-28):
+-- every recipe's parts read once after the login, a little each frame (2 ms),
+-- none in a fight. The other faction's recipes and those no one can learn are
+-- left out.
+local usedIn = {}   -- item -> { { prof, spell, recipe, count }, ... }
+local toRead, missed, tries
+local reader = CreateFrame("Frame")
+local function ReadSome(budget)
+	local t0 = debugprofilestop()
+	while toRead[1] do
+		local e = table.remove(toRead)
+		local spell = e.recipe.spell
+		local parts = Parts(spell, e.recipe.creates)
+		if parts then
+			for _, r in ipairs(parts.reagents) do
+				local list = usedIn[r[1]]
+				if not list then
+					list = {}
+					usedIn[r[1]] = list
+				end
+				local last = list[#list]
+				if last and last.spell == spell then last.count = last.count + r[2]
+				else list[#list + 1] = { prof = e.prof, spell = spell, recipe = e.recipe, count = r[2] } end
+			end
+		else   -- maybe not there yet: asked again
+			partsMemo[spell] = nil
+			missed[#missed + 1] = e
+		end
+		if budget and debugprofilestop() - t0 > budget then return end
+	end
+	reader:SetScript("OnUpdate", nil)
+	tries = tries + 1
+	if missed[1] and tries < 3 then
+		toRead, missed = missed, {}
+		C_Timer.After(20, R.ReadRecipes)
+	end
+end
+function R.ReadRecipes()
+	if not toRead then
+		toRead, missed, tries = {}, {}, 0
+		local faction = UnitFactionGroup("player")
+		for prof, list in pairs(ns.Catalog or {}) do
+			for _, recipe in ipairs(list) do
+				if recipe.spell and not recipe.rank and not (recipe.faction and recipe.faction ~= faction)
+					and (recipe.source or recipe.autoLearned or (recipe.skill or 1) <= 1 or RA.Known(recipe.spell)) then
+					toRead[#toRead + 1] = { prof = prof, recipe = recipe }
 				end
 			end
 		end
 	end
+	reader:SetScript("OnUpdate", function() if not InCombatLockdown() then ReadSome(2) end end)
+end
+function R.IsUsed(item) return usedIn[item] ~= nil end
+function R.Reading() return not toRead or toRead[1] ~= nil end
+-- By profession, yours first, then those with the most recipes; each one's
+-- from the highest skill down: { { prof, mine, lo, hi, recipes }, ... }
+function R.UsedIn(item)
+	local list = usedIn[item]
+	if not list then return end
+	local mine, by, out = RA.Skills(), {}, {}
+	for _, u in ipairs(list) do
+		local g = by[u.prof]
+		if not g then
+			g = { prof = u.prof, mine = mine[u.prof] ~= nil, recipes = {} }
+			by[u.prof], out[#out + 1] = g, g
+		end
+		g.recipes[#g.recipes + 1] = u
+		local skill = u.recipe.skill
+		if skill then g.lo, g.hi = math.min(g.lo or skill, skill), math.max(g.hi or skill, skill) end
+	end
+	for _, g in ipairs(out) do
+		table.sort(g.recipes, function(a, b)
+			local sa, sb = a.recipe.skill or 0, b.recipe.skill or 0
+			if sa ~= sb then return sa > sb end
+			return a.spell < b.spell
+		end)
+	end
+	table.sort(out, function(a, b)
+		if a.mine ~= b.mine then return a.mine end
+		if #a.recipes ~= #b.recipes then return #a.recipes > #b.recipes end
+		return a.prof < b.prof
+	end)
 	return out
 end
+-- Each end red till your skill is there.
+function R.Range(g)
+	if not g.lo then return "" end
+	local lo = math.max(g.lo, 1)
+	if lo == g.hi then return RA.LevelText(g.prof, lo) end
+	return RA.LevelText(g.prof, lo, lo .. "-") .. RA.LevelText(g.prof, g.hi)
+end
 
+-- your learned recipes that make an item; prof: one profession's only
 -- What a gathering profession brings in (user, 2026-12-13: "Herbalism:
 -- at least farm it, herbs rise or fall"): herbs and ore from the nodes'
 -- list, fish from the zones' waters, leather and hides from QuestieDB.
@@ -2301,57 +2674,67 @@ local function Bags()
 	return count
 end
 
--- Craft: your learned recipes (prof: one profession's), how many you have
--- made, what making one
--- costs (its reagents at the auction's price, a vendor's endless ones at
--- the vendor's), what it sells for (the auction's, its 5% taken), the gain;
--- the best first.
-function R.CraftList(prof)
-	local out, seen, have = {}, {}, Bags()
-	local gathering = { [HERBALISM] = true, [MINING] = true, [SKINNING] = true, [FISHING] = true }
-	for _, k in ipairs(KnownRecipes(prof)) do
-		local p = not gathering[k.prof] and Parts(k.spell, k.creates)
-		if gathering[k.prof] then p = nil end
-		local made = p and p.item or k.creates
-		if not gathering[k.prof] and not seen[made] then
-			seen[made] = true
-			local cost, whole = 0, p ~= nil
-			for _, r in ipairs(p and p.reagents or {}) do
-				local price = BuyPrice(r[1])
-				if price then cost = cost + price * r[2] else whole = false end
-			end
-			local sale = AhPrice(made)
-			sale = sale and sale * (p and p.made or 1) * AH_CUT
-			out[#out + 1] = { item = made, cost = whole and cost or nil, sale = sale,
-				profit = whole and sale and (sale - cost) or nil, trend = AhTrend(made), have = have[made] or 0 }
-		end
-	end
-	table.sort(out, function(a, b)
-		if (a.profit or -1e12) ~= (b.profit or -1e12) then return (a.profit or -1e12) > (b.profit or -1e12) end
-		return a.item < b.item
-	end)
-	return out
+-- What a craft costs and brings (Craft, and an item's own window, UI.lua): its
+-- reagents' prices; not learned yet: the cost Recipes and the profession window
+-- have. have: the bags' count. sum: the cost known already.
+local function Gains(made, many, cost, have)
+	local low, nLow, median, nMedian = Market(made)
+	-- what the craft brings at the lowest, all it makes, the 5% off
+	local sale = low and low * many * AH_CUT
+	-- and at the median, a number of its own (user, 2026-12-28)
+	local mid = median and median * many * AH_CUT
+	return { item = made, cost = cost, low = low, nLow = nLow, median = median, nMedian = nMedian,
+		profit = cost and sale and (sale - cost) or nil,
+		profitMedian = cost and mid and (mid - cost) or nil, trend = AhTrend(made), have = have[made] or 0 }
 end
+local function KnownCost(p)
+	local cost = 0
+	for _, r in ipairs(p and p.reagents or {}) do
+		local price = BuyPrice(r[1])
+		if not price then return nil end
+		cost = cost + price * r[2]
+	end
+	return p and cost or nil
+end
+-- the same for one recipe, whatever makes it; an enchant only costs
+function R.CraftOf(spell, creates, have)
+	local p = Parts(spell, creates)
+	local cost
+	if RA.Known(spell) then cost = KnownCost(p) else cost = RA.CraftCost(spell) end
+	local made = p and p.item or creates
+	if not made then return { cost = cost, have = 0 } end
+	return Gains(made, p and p.made or 1, cost, have)
+end
+R.Bags, R.AhTrend = Bags, AhTrend
 
 -- Farm: what your gathering professions bring in (prof: one of them):
 -- price, move, how many you have, the mobs that drop it. Clicked: where to
--- get it, on the map.
-function R.FarmList(prof)
+-- get it, on the map. future: also what mobs drop of the reagents your recipes
+-- not learned yet take, of any profession (user, 2026-12-28).
+function R.FarmList(prof, future)
 	local have = Bags()
 	local out = {}
 	local items = {}
 	for skill in pairs(RA.Skills and RA.Skills() or {}) do
 		if not prof or skill == prof then
 			for id in pairs(Gathered(skill)) do items[id] = true end
+			for _, f in ipairs(future and RA.FutureRecipes(skill) or {}) do
+				local p = Parts(f.spell, f.item)
+				for _, r in ipairs(p and p.reagents or {}) do
+					if not items[r[1]] then items[r[1]] = "dropped" end
+				end
+			end
 		end
 	end
-	for id in pairs(items) do
+	for id, how in pairs(items) do
 		local endless = ENDLESS and ENDLESS[id]
 		for _, v in pairs(Stock()[id] or {}) do if v then endless = true break end end
 		if not endless then
 			local npcs = DropNpcs(id) or Get("Item", "npcDrops", id)
 			local mobs = type(npcs) == "table" and npcs or {}
-			out[#out + 1] = { item = id, price = AhPrice(id), trend = AhTrend(id), have = have[id] or 0, mobs = mobs }
+			if how ~= "dropped" or #mobs > 0 then
+				out[#out + 1] = { item = id, price = AhPrice(id), trend = AhTrend(id), have = have[id] or 0, mobs = mobs }
+			end
 		end
 	end
 	table.sort(out, function(a, b)
@@ -2402,6 +2785,7 @@ ev:SetScript("OnEvent", function(self, event, unit)
 		MobTypes()
 		Stock()
 		Hook()
+		C_Timer.After(5, R.ReadRecipes)
 	else
 		R.ScanMerchant()
 		wipe(cache)

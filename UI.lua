@@ -8,15 +8,22 @@ ns.UI = UI
 
 -- its own sign, not Quest Assistant's scroll (user, 2026-12-13): an anvil
 local ICON = "Interface\\Icons\\Trade_BlackSmithing"
-local BG = { 30 / 255, 23 / 255, 18 / 255 }   -- Quest Assistant's plain window colour
+-- Drawn as all of John Dezzer's windows (user, 2026-12-28; ns.Look in
+-- Options.lua, there once a window is made): a dark ground in a thin double
+-- frame, a round icon, words for tabs, thin lines.
+local Look
+local MID = { 0.40, 0.26, 0.08 }   -- a quieter frame: tiles, the search
+-- Rows 12, the heads over them 14 (Look.HEAD; user, 2026-12-28).
 local ROW_H = 18
-local MAIN_W, MAIN_H, LIST_W = 520, 544, 480
+local MAIN_W, MAIN_H, LIST_W = 520, 590, 540
 -- The main window grows to its widest table, names and trainers whole
 -- (user, 2026-12-13: "the names don't fit"): innerW is its tables' width now,
 -- needW the widest one asked for while filling.
 local innerW, needW = MAIN_W - 40, 0
+local measuring = false                         -- filled for the widths alone (Measure)
 local function Need(w) if w and w > needW then needW = w end end
-local TOP = 136                                 -- the table's header line, from the top
+local HEAD_Y, CAPS_Y, TABS_TOP = 23, 49, 58     -- the middle of the head, of the tabs' captions; the tabs
+local SEARCH_TOP, TOP = 156, 182                -- the search; the table's header line, from the top
 
 -- Columns of the zone table: key, title, width, right-aligned.
 local COLUMNS = {
@@ -35,14 +42,23 @@ local zones, selected = {}, nil
 
 -- ------------------------------------------------------------ frames
 local function Font(parent, template, r, g, b)
-	local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlightSmall")
+	local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlight")
 	fs:SetWordWrap(false)
 	fs:SetJustifyH("LEFT")   -- a text held at both sides would sit in the middle
 	if r then fs:SetTextColor(r, g, b) end
 	return fs
 end
 
-local function Movable(f)
+local function TextW(fs)
+	if not fs then return 0 end
+	local t = fs:GetText()
+	if not t or t == "" then return 0 end
+	local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
+	return tonumber(w) or 0
+end
+
+local function Movable(f, key)
+	key = key or "pos"
 	f:SetMovable(true)
 	f:EnableMouse(true)
 	f:SetClampedToScreen(true)
@@ -51,65 +67,38 @@ local function Movable(f)
 	f:SetScript("OnDragStop", function(self)
 		self:StopMovingOrSizing()
 		local p, _, rp, x, y = self:GetPoint()
-		RA.db.pos = { p, rp, x, y }
+		RA.db[key] = { p, rp, x, y }
 	end)
 end
 
--- The game's window: with the round portrait when the client has the
--- template (as Quest Assistant's main window), else the metal frame.
-local function Window(name, w, h, portrait)
-	local f
-	if portrait then
-		local ok, made = pcall(CreateFrame, "Frame", name, UIParent, "PortraitFrameTemplate")
-		if ok and made and type(made.NineSlice) == "table" then
-			f = made
-			if type(f.Bg) == "table" then f.Bg:SetColorTexture(BG[1], BG[2], BG[3], 0.97) end
-			local pc = type(f.PortraitContainer) == "table" and f.PortraitContainer or nil
-			local pic = (pc and pc.portrait) or (type(f.portrait) == "table" and f.portrait) or nil
-			if not (f.SetPortraitToAsset and pcall(f.SetPortraitToAsset, f, ICON)) and pic then
-				if not (SetPortraitToTexture and pcall(SetPortraitToTexture, pic, ICON)) then pic:SetTexture(ICON) end
-			end
-		end
-	end
-	if not f then
-		f = CreateFrame("Frame", name, UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-		local bg = f:CreateTexture(nil, "BACKGROUND", nil, -7)
-		bg:SetPoint("TOPLEFT", 6, -21)
-		bg:SetPoint("BOTTOMRIGHT", -2, 2)
-		bg:SetColorTexture(BG[1], BG[2], BG[3], 0.97)
-		local ok = NineSliceUtil and NineSliceUtil.ApplyLayoutByName
-			and pcall(NineSliceUtil.ApplyLayoutByName, f, "ButtonFrameTemplateNoPortrait")
-		if not ok and f.SetBackdrop then
-			f:SetBackdrop({ edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14 })
-			f:SetBackdropBorderColor(0.6, 0.45, 0.15)
-		end
-		local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-		close:SetPoint("TOPRIGHT", 2, 1)
-		f.CloseButton = close
-	end
+-- A window of ours: its name at the left, by the round icon if it has one.
+local function Window(name, w, h, icon)
+	Look = ns.Look
+	local f = CreateFrame("Frame", name, UIParent)
+	Look.Box(f, true)
 	f:SetSize(w, h)
 	f:SetFrameStrata("HIGH")
 	f:SetToplevel(true)
-	if f.SetTitle then
-		pcall(f.SetTitle, f, "")
+	local title = Font(f, "GameFontNormalLarge", unpack(Look.GOLD))
+	if icon then
+		local pic = Look.Icon(f, icon)
+		pic:SetPoint("CENTER", f, "TOPLEFT", 28, -HEAD_Y)
+		title:SetPoint("LEFT", pic, "CENTER", 25, 0)
+	else
+		title:SetPoint("LEFT", f, "TOPLEFT", 16, -20)
 	end
-	-- the portrait frame's metal is a frame over its own text: the title goes
-	-- on a layer above it, left by the portrait as in Quest Assistant
-	local holder = f
-	if f.NineSlice then
-		holder = CreateFrame("Frame", nil, f)
-		holder:SetAllPoints()
-		local over = f:GetFrameLevel() or 0
-		for _, k in ipairs({ "NineSlice", "TitleContainer", "PortraitContainer" }) do
-			local c = f[k]
-			if type(c) == "table" and c.GetFrameLevel then over = math.max(over, c:GetFrameLevel() or 0) end
-		end
-		holder:SetFrameLevel(over + 2)
-	end
-	local title = Font(holder, "GameFontNormal")
-	if holder ~= f then title:SetPoint("TOPLEFT", 62, -5) else title:SetPoint("TOP", 0, -5) end
+	Look.Font(title)
 	f.titleText = title
+	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+	close:SetSize(24, 24)
+	close:SetPoint("TOPRIGHT", -7, -7)
+	Look.Close(close)
+	close:SetScript("OnClick", function() f:Hide() end)
+	f.CloseButton = close
 	f:Hide()
+	-- all in one layer, the one opened last over the others (user, 2026-12-28);
+	-- a click on one brings it up (toplevel)
+	f:SetScript("OnShow", f.Raise)
 	return f
 end
 
@@ -117,6 +106,7 @@ local function ScrollArea(f, top, bottom)
 	local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
 	scroll:SetPoint("TOPLEFT", 10, -top)
 	scroll:SetPoint("BOTTOMRIGHT", -30, bottom or 10)
+	scroll.scrollBarHideable = true   -- the game hides its bar by itself when all fits
 	local content = CreateFrame("Frame", nil, scroll)
 	content:SetSize(1, 1)
 	scroll:SetScrollChild(content)
@@ -133,10 +123,10 @@ local function Row(f, i)
 	row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	local hl = row:CreateTexture(nil, "HIGHLIGHT")
 	hl:SetAllPoints()
-	hl:SetColorTexture(1, 1, 1, 0.07)
+	hl:SetColorTexture(0.35, 0.75, 0.85, 0.10)
 	local sel = row:CreateTexture(nil, "BACKGROUND")
 	sel:SetAllPoints()
-	sel:SetColorTexture(1, 0.82, 0, 0.12)
+	sel:SetColorTexture(0.35, 0.75, 0.85, 0.18)
 	sel:Hide()
 	row.sel = sel
 	row.cells = {}
@@ -226,6 +216,86 @@ local function RowTip(row)
 	GameTooltip:SetPoint("TOPLEFT", win, "TOPRIGHT", 2 * k, dy * k)
 end
 
+-- A profession's or a rank's words in a small window of ours (user, 2026-12-28:
+-- in the game's tooltip they ran into one another): blocks with a line between
+-- them, each a gold head and rows of a name and a value.
+local pop = {}
+local POP_PAD, POP_ROW, POP_GAP = 12, 17, 16
+local function PopStart()
+	if not pop.f then
+		local f = CreateFrame("Frame", nil, UIParent)
+		f:SetFrameStrata("TOOLTIP")
+		f:SetClampedToScreen(true)
+		local ground = f:CreateTexture(nil, "BACKGROUND", nil, -1)
+		ground:SetAllPoints()
+		ground:SetColorTexture(unpack(Look.GROUND))   -- not see-through
+		Look.Box(f, true)
+		f:Hide()
+		pop.f, pop.words, pop.lines = f, {}, {}
+	end
+	pop.f:Hide()
+	for _, fs in ipairs(pop.words) do fs:Hide() end
+	for _, t in ipairs(pop.lines) do t:Hide() end
+	pop.used, pop.ruled, pop.rows, pop.y = 0, 0, {}, POP_PAD
+end
+local function PopWord(text, font, color)
+	pop.used = pop.used + 1
+	local fs = pop.words[pop.used]
+	if not fs then
+		fs = Font(pop.f)
+		pop.words[pop.used] = fs
+	end
+	fs:SetFontObject(font)
+	fs:SetText(text)
+	fs:SetTextColor(color[1], color[2], color[3])
+	fs:ClearAllPoints()
+	fs:Show()
+	return fs
+end
+-- A row: its name, its value beside it if any; head: a block's.
+local function PopRow(name, value, color, head)
+	pop.rows[#pop.rows + 1] = { y = pop.y, head = head,
+		PopWord(name, head and Look.HEAD or "GameFontHighlight", head and Look.GOLD or Look.GREY),
+		value and PopWord(value, "GameFontHighlight", color or Look.WHITE) or nil }
+	pop.y = pop.y + POP_ROW + (head and 2 or 0)
+end
+local function PopLine()
+	pop.ruled = pop.ruled + 1
+	local t = pop.lines[pop.ruled]
+	if not t then
+		t = pop.f:CreateTexture(nil, "ARTWORK")
+		t:SetHeight(1)
+		t:SetColorTexture(unpack(Look.DIM))
+		pop.lines[pop.ruled] = t
+	end
+	t:ClearAllPoints()
+	t:SetPoint("TOPLEFT", POP_PAD, -pop.y - 4)
+	t:SetPoint("TOPRIGHT", -POP_PAD, -pop.y - 4)
+	t:Show()
+	pop.y = pop.y + 11
+end
+-- The values one under another, right of the widest name.
+local function PopShow(owner)
+	local names, wide = 0, 0
+	for _, r in ipairs(pop.rows) do if not r.head and r[2] then names = math.max(names, TextW(r[1])) end end
+	for _, r in ipairs(pop.rows) do
+		local at = r[2] and not r.head and names + POP_GAP or TextW(r[1]) + (r[2] and POP_GAP or 0)
+		wide = math.max(wide, at + (r[2] and TextW(r[2]) or 0))
+		r[1]:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD, -r.y - POP_ROW / 2)
+		if r[2] and r.head then r[2]:SetPoint("RIGHT", pop.f, "TOPRIGHT", -POP_PAD, -r.y - POP_ROW / 2)
+		elseif r[2] then r[2]:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD + at, -r.y - POP_ROW / 2) end
+	end
+	pop.f:SetSize(math.ceil(wide) + 2 * POP_PAD, pop.y + POP_PAD)
+	pop.f:SetScale(owner:GetEffectiveScale() / UIParent:GetEffectiveScale())
+	pop.f:ClearAllPoints()
+	pop.owner = owner
+	pop.f:Show()
+end
+local function PopHide()
+	pop.owner = nil
+	if pop.f then pop.f:Hide() end
+end
+
 -- ------------------------------------------------------------ the list beside
 local function RecipeTip(row)
 	local r = row.recipe
@@ -269,67 +339,66 @@ end
 -- ------------------------------------------------------------ ranks
 local ORANGE = { 1, 0.6, 0.2 }
 
--- Who gives the rank: "Book: Old Man Heming", "Trainer: ...", a quest's name.
-local function RankWho(rank)
-	local who = rank.where and rank.where.name
-	if rank.kind == "quest" then
-		local q = L.RANK_QUEST_FROM:format(rank.quest or "?")
-		return who and (q .. ": " .. who) or q
+-- What gives the rank, and who has it, apart (user, 2026-12-28: the seller's name
+-- was taken for the book's): "Book: Expert Cookbook", "Shandrina"; a quest and
+-- its giver; a trainer.
+local function RankFrom(rank)
+	local who, id = rank.where and rank.where.name, rank.recipe and rank.recipe.teach
+	if rank.kind == "quest" then return L.RANK_QUEST_FROM:format(rank.quest or "?"), who end
+	if rank.kind ~= "vendor" then return L.RANK_TRAINER, who end
+	local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	local book = id and getInfo and getInfo(id)
+	return book and L.RANK_BOOK_FROM:format(book) or L.RANK_VENDOR, who
+end
+
+-- The rank's block in the small window: what it takes, who gives it and where.
+local GREEN, RED = { 0.25, 1, 0.25 }, { 1, 0.25, 0.25 }
+local function RankPop(rank, prof)
+	PopRow(L.RANK_NEXT, rank.name, rank.capped and ORANGE, true)
+	PopRow(L.RCOL_UPTO, tostring(rank.cap))
+	local skill, need = RA.Skills()[prof], rank.recipe.skill or 0
+	if need > 0 then PopRow(L.RCOL_SKILL, tostring(need), need > (skill and skill.rank or 0) and RED or GREEN) end
+	-- a level only while it is missing (user, 2026-12-13: no "level 0")
+	local level = rank.recipe.level or 0
+	if level > (UnitLevel("player") or 0) then PopRow(L.RCOL_LEVEL, tostring(level), RED) end
+	local from, who = RankFrom(rank)
+	if from == L.RANK_TRAINER then
+		if who then PopRow(from, who) end
+	else   -- "Quest", "Book" and its name; then who has it
+		local kind, name = from:match("^(.-): (.+)$")
+		if kind then PopRow(kind, name) end
+		if who then PopRow(L.RCOL_WHO, who) end
 	end
-	local label = rank.kind == "vendor" and L.RANK_VENDOR or L.RANK_TRAINER
-	return who and (label .. ": " .. who) or label
-end
-
--- Where: "Stranglethorn Vale 27.4, 77.0 · 14.6 km" (or the continent).
-local function RankWhere(rank, withZone)
 	local w = rank.where
-	if not w then return "" end
-	local text = ("%.1f, %.1f"):format(w.x, w.y)
-	if withZone and w.zone then text = w.zone .. " " .. text end
-	if w.yards then return text .. " · " .. RA.Distance(w.yards) end
-	return w.continent and (text .. " · " .. w.continent) or text
-end
-
--- The rank's lines in a tooltip.
-local function RankTip(tip, rank, prof)
-	local c = rank.capped and ORANGE or { 1, 1, 1 }
-	tip:AddLine(L.RANK_NEXT:format(rank.name, rank.cap), c[1], c[2], c[3])
-	tip:AddLine(RankWho(rank), 0.9, 0.9, 0.9)
-	if rank.where then tip:AddLine(RankWhere(rank, true), 0.7, 0.7, 0.7) end
-	if not rank.ready then
-		-- only what is missing (user, 2026-12-13: no "level 0")
-		local skill, level = RA.Skills()[prof], UnitLevel("player") or 0
-		local needSkill = (rank.recipe.skill or 0) > (skill and skill.rank or 0) and rank.recipe.skill
-		local needLevel = (rank.recipe.level or 0) > level and rank.recipe.level
-		local name = RA.ProfessionName(prof)
-		local text = needSkill and needLevel and L.RANK_NEEDS:format(name, needSkill, needLevel)
-			or needSkill and L.RANK_NEEDS_SKILL:format(name, needSkill)
-			or needLevel and L.RANK_NEEDS_LEVEL:format(needLevel)
-		if text then tip:AddLine(text, 1, 0.25, 0.25) end
-	elseif rank.capped then
-		tip:AddLine(L.RANK_CAPPED, ORANGE[1], ORANGE[2], ORANGE[3], true)
+	if not w then return end
+	if w.zone then PopRow(L.COL_ZONE, w.zone) end
+	if w.x then
+		PopRow(L.LIST_COL_WHERE, ("%.1f, %.1f"):format(w.x, w.y))
+		local far = w.yards and RA.Distance(w.yards) or w.continent
+		if far then PopRow(L.LIST_COL_DIST, far) end
 	end
 end
 
 local function RankWaypoint(rank)
 	local w = rank and rank.where
-	if w then RA.Waypoint(w.map, w.x, w.y, w.name) end
+	if w and w.x then RA.Waypoint(w.map, w.x, w.y, w.name) end
 end
 
 -- ------------------------------------------------------------ the grid
 -- Quest Assistant's table look (user, 2026-12-13, its "Quests for you"
 -- shown): a line under each row, lines on the column borders, every other
 -- row a shade lighter, the head a darker band.
-local LINE = { 0.6, 0.45, 0.15, 0.45 }
-local HEAD_BG = { 0.45, 0.32, 0.08, 0.6 }
-local BAND_BG = { 0.45, 0.32, 0.08, 0.35 }
+local LINE = { 0.12, 0.22, 0.25, 0.9 }
+local HEAD_LINE = { 0.12, 0.22, 0.25, 0.8 }   -- under a head: as Damage Assistant's (user, 2026-12-28)
+local HEAD_BG = { 0.060, 0.125, 0.160, 1 }
+local BAND_BG = { 0.045, 0.108, 0.140, 1 }
 
 -- Lines on a row (or head) at these x (from its left) and its right edge,
--- one under it; made once, moved each fill.
-local function Grid(f, xs)
+-- one under it; made once, moved each fill. gold: { [x] = true }, the lines there
+-- in the frame's gold, between groups of columns.
+local function Grid(f, xs, gold)
 	if type(f.lines) ~= "table" then
 		f.under = f:CreateTexture(nil, "BORDER")
-		f.under:SetColorTexture(unpack(LINE))
 		f.under:SetHeight(1)
 		f.under:SetPoint("BOTTOMLEFT")
 		f.under:SetPoint("BOTTOMRIGHT")
@@ -340,14 +409,17 @@ local function Grid(f, xs)
 		f.edge:SetPoint("BOTTOMRIGHT")
 		f.lines = {}
 	end
+	f.under:SetColorTexture(unpack(f.head and HEAD_LINE or LINE))
 	for i, x in ipairs(xs) do
 		local l = f.lines[i]
 		if not l then
 			l = f:CreateTexture(nil, "BORDER")
-			l:SetColorTexture(unpack(LINE))
 			l:SetWidth(1)
 			f.lines[i] = l
 		end
+		local rim = gold and gold[x]
+		l:SetColorTexture(unpack(rim and Look.RIM or LINE))
+		l:SetDrawLayer("BORDER", rim and 1 or 0)   -- not cut by the rows' lines
 		l:ClearAllPoints()
 		l:SetPoint("TOPLEFT", x, 0)
 		l:SetPoint("BOTTOMLEFT", x, 0)
@@ -361,7 +433,7 @@ local function Shade(row, stripe, band)
 	if type(row.bandBg) ~= "table" then
 		row.stripe = row:CreateTexture(nil, "BACKGROUND", nil, 1)
 		row.stripe:SetAllPoints()
-		row.stripe:SetColorTexture(1, 1, 1, 0.06)
+		row.stripe:SetColorTexture(0.5, 0.8, 0.9, 0.04)
 		row.bandBg = row:CreateTexture(nil, "BACKGROUND", nil, 2)
 		row.bandBg:SetAllPoints()
 		row.bandBg:SetColorTexture(unpack(BAND_BG))
@@ -381,21 +453,16 @@ local PAD = 6
 -- columns of short, same-shaped values (levels, skills, counts, coordinates,
 -- distances) hold them in their middle, their heads too (user, 2026-12-13:
 -- digits at the left of a wide column look like a hole).
-local LEFT_KEYS = { from = true, zone = true }
-local function Centred(i, key) return i > 1 and not LEFT_KEYS[key] end
-
-local function TextW(fs)
-	if not fs then return 0 end
-	local t = fs:GetText()
-	if not t or t == "" then return 0 end
-	local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
-	return tonumber(w) or 0
-end
+-- How many are on sale at a price stands right after that price.
+local LEFT_KEYS = { from = true, who = true, zone = true, nLow = true, nMedian = true }
+-- Sums of money end at the column's right, their heads too (user, 2026-12-28).
+local RIGHT_KEYS = { cost = true, make = true, price = true, low = true, median = true, profit = true, profitMedian = true, total = true }
+local function Centred(i, key) return i > 1 and not LEFT_KEYS[key] and not RIGHT_KEYS[key] end
 
 local function Cell(row, key)
 	local fs = row.cells[key]
 	if not fs then
-		fs = Font(row, "GameFontHighlightSmall")
+		fs = Font(row, "GameFontHighlight")
 		row.cells[key] = fs
 	end
 	return fs
@@ -404,7 +471,7 @@ end
 -- A row made empty for the next fill.
 local function Reset(row)
 	for _, fs in pairs(row.cells) do
-		fs:SetFontObject("GameFontHighlightSmall")
+		fs:SetFontObject("GameFontHighlight")
 		fs:SetText("")
 		fs:SetTextColor(0.85, 0.85, 0.85)
 		fs:SetWidth(0)
@@ -437,13 +504,14 @@ end
 -- across. extra: key -> a head's text, measured only. Returns the width,
 -- each column's x (in order and by key) and width.
 local SHRINK_MIN = 60
-local function Fit(rows, keys, total, extra)
+-- keep: a column that stays with nothing but its head.
+local function Fit(rows, keys, total, extra, keep)
 	-- a column with nothing in it but its head goes (user, 2026-12-13: an
 	-- empty Where pushed Distance out of the table)
 	local all = keys
 	keys = {}
 	for i, key in ipairs(all) do
-		local filled = i == 1 or (extra and #rows == 0)
+		local filled = i == 1 or key == keep or (extra and #rows == 0)
 		for _, row in ipairs(rows) do
 			if filled then break end
 			if not row.head and not row.span and TextW(row.cells[key]) > 0 then filled = true end
@@ -493,6 +561,17 @@ local function Fit(rows, keys, total, extra)
 		xs[i], at[key] = x, x
 		x = x + w[key]
 	end
+	-- the lowest price with its own numbers, the median with its own: a gold line
+	-- before each of the two and after the second (user, 2026-12-28)
+	local gold
+	if at.low and at.median then
+		gold = { [at.low] = true, [at.median] = true }
+		for i, key in ipairs(keys) do
+			if (key == "median" or key == "nMedian" or key == "profitMedian") and xs[i + 1] then
+				gold[xs[i + 1]] = keys[i + 1] ~= "nMedian" and keys[i + 1] ~= "profitMedian" or nil
+			end
+		end
+	end
 	for _, row in ipairs(rows) do
 		local used = {}
 		for i, key in ipairs(keys) do
@@ -512,6 +591,11 @@ local function Fit(rows, keys, total, extra)
 					fs:SetPoint("RIGHT", row, "LEFT", at[key] + w[key] - 2, 0)
 					fs:SetJustifyH("CENTER")
 					fs:SetShown(not row.span)
+				elseif RIGHT_KEYS[key] then
+					fs:SetPoint("LEFT", row, "LEFT", at[key] + 2, 0)
+					fs:SetPoint("RIGHT", row, "LEFT", at[key] + w[key] - PAD, 0)
+					fs:SetJustifyH("RIGHT")
+					fs:SetShown(not row.span)
 				else
 					fs:SetPoint("LEFT", row, "LEFT", at[key] + PAD, 0)
 					fs:SetPoint("RIGHT", row, "LEFT", at[key] + w[key] - 2, 0)
@@ -523,7 +607,7 @@ local function Fit(rows, keys, total, extra)
 		for key, fs in pairs(row.cells) do
 			if not used[key] then fs:Hide() end
 		end
-		if row.span then Grid(row, {}) else Grid(row, xs) end
+		if row.span then Grid(row, {}) else Grid(row, xs, gold) end
 	end
 	return sum, xs, at, w, keys
 end
@@ -547,6 +631,15 @@ local function PutCost(row, key, recipe)
 	local copper, _, favor = RA.Price(recipe)
 	if favor then Put(row, key, L.COST_FAVOR_SHORT:format(favor), nil, 0.6, 0.8, 1)
 	elseif copper then Put(row, key, Money(copper), nil, 1, 1, 1) end
+end
+
+-- What one craft of it costs, as in the profession window (user, 2026-12-28:
+-- to know what the things ahead will cost to make); a dash: no price known for
+-- one of its reagents.
+local function PutMake(row, recipe)
+	local copper, unknown = RA.CraftCost(recipe.spell)
+	if copper then Put(row, "make", Money(copper), nil, 1, 1, 1)
+	elseif unknown then Put(row, "make", "-", nil, 0.5, 0.5, 0.5) end
 end
 
 -- The distance; else, dim, the continent's name (dash: a dash instead, where
@@ -587,13 +680,13 @@ end
 -- "not a heap"): its next rank, its vendors and their recipes. By recipe:
 -- its zones under their continents, and their vendors. Each column holds one
 -- kind of thing only, so the eye runs down it.
-local LIST_HEAD = 20
+local LIST_TOP, LIST_HEAD = 38, 20
 local byRecipe = false
 
 -- The list's column names: by zone, by a bought recipe, by a dropped one.
 local LIST_HEADS = {
-	zone = { keys = { "name", "skill", "lvl", "where", "dist" },
-		words = { name = "LIST_COL_NAME", skill = "LIST_COL_SKILL", lvl = "RCOL_LEVEL", where = "LIST_COL_WHERE",
+	zone = { keys = { "name", "skill", "lvl", "cost", "where", "dist" },
+		words = { name = "LIST_COL_NAME", skill = "LIST_COL_SKILL", lvl = "RCOL_LEVEL", cost = "RCOL_COST", where = "LIST_COL_WHERE",
 			dist = "LIST_COL_DIST" } },
 	vendor = { keys = { "name", "lvl", "where", "dist" },
 		words = { name = "LIST_COL_VENDOR", lvl = "LIST_COL_ZONE_LEVEL", where = "LIST_COL_WHERE", dist = "LIST_COL_DIST" } },
@@ -606,16 +699,17 @@ local function ListWords(kind)
 	local h, def = list.headBand, LIST_HEADS[kind]
 	Reset(h)
 	list.keys = def.keys
-	for key, word in pairs(def.words) do Put(h, key, L[word], "GameFontNormal", 1, 0.82, 0) end
+	for key, word in pairs(def.words) do Put(h, key, L[word], Look.HEAD, 1, 0.80, 0.39) end
 	h.head = true
 end
 
 
-local function NextRow(n, y, h, band)
-	local row = Row(list, n)
+local function NextRow(n, y, h, band, f)
+	f = f or list
+	local row = Row(f, n)
 	row:ClearAllPoints()
 	row:SetPoint("TOPLEFT", 0, -y)
-	row:SetPoint("RIGHT", list.content, "RIGHT")
+	row:SetPoint("RIGHT", f.content, "RIGHT")
 	row:SetHeight(h)
 	row.sel:Hide()
 	row.vendor, row.recipe = nil, nil
@@ -633,13 +727,18 @@ local function FitList(n, y)
 	local rows = { list.headBand }
 	for i = 1, n do rows[#rows + 1] = list.rows[i] end
 	local sum = Fit(rows, list.keys)
-	-- narrower than the window's least: the columns share the room, no bare
-	-- band beside them (user, 2026-12-13: "what is this emptiness")
-	if sum + 40 < 240 then sum = Fit(rows, list.keys, 200) end
+	-- narrower than the window's least, its name and the close button: the
+	-- columns share the room, no bare band beside them (user, 2026-12-13:
+	-- "what is this emptiness")
+	local least = math.max(240, math.ceil(TextW(list.titleText)) + 56)
+	if sum + 40 < least then sum = Fit(rows, list.keys, least - 40) end
 	list.headBand:SetWidth(sum)
-	list:SetWidth(math.max(sum + 40, 240))
+	list:SetWidth(math.max(sum + 40, least))
 	HideRowsFrom(list, n + 1)
 	list.content:SetHeight(math.max(1, y))
+	local h = LIST_TOP + LIST_HEAD + math.max(1, y) + 12   -- as high as its rows
+	list:SetHeight(math.min(MAIN_H, h))
+	if list.scroll.ScrollBar then list.scroll.ScrollBar:SetShown(h > MAIN_H) end
 end
 
 -- The zone's recipes by profession: { { prof, name, vendors = { { v, recipes } } } },
@@ -676,7 +775,7 @@ local function VendorRow(n, y, v, zoneName, indent, continent)
 	row.indent = indent
 	local name = v.name
 	if v.area and v.area ~= zoneName then name = name .. "  |cff999999" .. v.area .. "|r" end
-	Put(row, "name", name, "GameFontNormalSmall", 1, 0.82, 0)
+	Put(row, "name", name, "GameFontNormal", 1, 0.80, 0.39)
 	Put(row, "where", Coords(v.x, v.y))
 	PutDist(row, "dist", v.yards, continent)   -- another continent: its name (user, 2026-12-13)
 	row.vendor = v
@@ -699,7 +798,7 @@ local function FillList()
 			n = n + 1
 			local head = NextRow(n, y, ROW_H, true)
 			Icon(head, RA.ProfessionIcon(sec.prof), 4, 16)
-			Put(head, "name", sec.name, "GameFontHighlightSmall", 1, 1, 1)
+			Put(head, "name", sec.name, Look.HEAD, 1, 1, 1)
 			y = y + ROW_H
 			for _, entry in ipairs(sec.vendors) do
 				-- the vendor: where it stands
@@ -715,6 +814,7 @@ local function FillList()
 					Put(rr, "name", r.name, nil, col[1], col[2], col[3])
 					Put(rr, "skill", r.recipe.skill or "", nil, col[1], col[2], col[3])
 					PutLevel(rr, "lvl", r.recipe)
+					PutCost(rr, "cost", r.recipe)   -- (user, 2026-12-28)
 					rr.recipe = r
 					rr:SetScript("OnEnter", RecipeTip)
 					rr:SetScript("OnLeave", GameTooltip_Hide)
@@ -748,6 +848,46 @@ local function Select(map)
 	FillList()
 end
 
+-- The heads over a table w wide: on the band, each over its column, the one it
+-- is sorted by white.
+local function PlaceHeads(band, xs, at, w, used, width)
+	band:SetWidth(width)
+	for _, head in pairs(band.heads) do head:Hide() end
+	for i, key in ipairs(used) do
+		local head = band.heads[key]
+		head:ClearAllPoints()
+		head:SetPoint("TOPLEFT", band, "TOPLEFT", at[key], 0)
+		head:SetWidth(w[key])
+		head.fs:SetTextColor(unpack(sortBy.key == key and Look.WHITE or Look.GOLD))
+		head.fs:ClearAllPoints()
+		head.fs:SetPoint("RIGHT", -2, 0)
+		if Centred(i, key) then
+			head.fs:SetPoint("LEFT", 2, 0)
+			head.fs:SetJustifyH("CENTER")
+		else
+			head.fs:SetPoint("LEFT", PAD, 0)
+			head.fs:SetJustifyH("LEFT")
+		end
+		head:Show()
+	end
+	Grid(band, xs)
+end
+
+-- The Zones tab's two parts, the trainer and the zones: one open at a time, as
+-- in Recipes (user, 2026-12-28: "two of them, so an accordion"). The zones' bar
+-- is over their columns' heads, which sort. No trainer ahead: no bar.
+local zoneOpen = "zones"   -- "ranks", "zones" or false; set by RefreshOnce
+local function ZoneBar()
+	local bar = main.zoneBar
+	if not bar then return end
+	Put(bar, "name", ("%s %s (%d)"):format(zoneOpen == "zones" and "-" or "+", L.TAB_ZONES, #zones),
+		Look.HEAD, unpack(Look.GOLD))
+	Fit({ bar }, { "name" }, innerW)
+end
+
+-- Where the width holds the table twice, its second half stands right of the
+-- first, as in Farm (user, 2026-12-28).
+local HALF_GAP = 10
 local function FillTable()
 	UsePool("zones")
 	local keys = ZoneKeys()
@@ -761,7 +901,7 @@ local function FillTable()
 		row.rec = nil
 		Reset(row)
 		Shade(row, i % 2 == 0)
-		Put(row, "zone", zone.here and (zone.name .. "  |cff40ff40(" .. L.HERE .. ")|r") or zone.name, nil, 1, 0.82, 0)
+		Put(row, "zone", zone.name, nil, unpack(Look.WHITE))
 		if zone.minLevel then Put(row, "level", LevelText(zone), nil, LevelColor(zone)) end
 		Put(row, "vendors", #zone.vendors)
 		Put(row, "now", zone.now > 0 and zone.now or "", nil, 0.25, 1, 0.25)
@@ -787,34 +927,45 @@ local function FillTable()
 	end
 	HideRowsFrom(main, #rows + 1)
 	local heads = {}
-	for key, head in pairs(main.heads) do heads[key] = head.fs end
-	Need((Fit(rows, keys, nil, heads)))
-	local _, xs, at, w, used = Fit(rows, keys, innerW, heads)
-	for _, head in pairs(main.heads) do head:Hide() end
-	for i, key in ipairs(used) do
-		local head = main.heads[key]
-		head:ClearAllPoints()
-		head:SetPoint("TOPLEFT", main.headBand, "TOPLEFT", at[key], 0)
-		head:SetWidth(w[key])
-		head.fs:ClearAllPoints()
-		head.fs:SetPoint("RIGHT", -2, 0)
-		if Centred(i, key) then
-			head.fs:SetPoint("LEFT", 2, 0)
-			head.fs:SetJustifyH("CENTER")
-		else
-			head.fs:SetPoint("LEFT", PAD, 0)
-			head.fs:SetJustifyH("LEFT")
+	for key, head in pairs(main.headBand.heads) do heads[key] = head.fs end
+	local need = Fit(rows, keys, nil, heads)
+	Need(need)
+	local half = math.floor((innerW - HALF_GAP) / 2)
+	local two = need <= half and #rows > 1
+	local width, lines = two and half or innerW, #rows
+	if two then
+		lines = math.ceil(#rows / 2)
+		for i, row in ipairs(rows) do
+			local right = i > lines
+			local line = right and i - lines or i
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", right and innerW - half or 0, -(line - 1) * ROW_H)
+			row:SetWidth(half)
+			Shade(row, line % 2 == 0)
 		end
-		head:Show()
 	end
-	Grid(main.headBand, xs)
-	main.content:SetHeight(math.max(1, #rows * ROW_H))
+	local _, xs, at, w, used = Fit(rows, keys, width, heads)
+	PlaceHeads(main.headBand, xs, at, w, used, width)
+	local second = main.headBand.second
+	second:SetShown(two)
+	if two then
+		second:SetPoint("TOPLEFT", main.headBand, "TOPLEFT", innerW - half, 0)
+		PlaceHeads(second, xs, at, w, used, width)
+	end
+	main.content:SetHeight(math.max(1, lines * ROW_H))
 	main.empty:ClearAllPoints()
 	-- under the heads, wherever the trainers' table above put them (user,
 	-- 2026-12-24: it was drawn over that table's row)
 	main.empty:SetPoint("TOP", main.scroll, "TOP", 0, -16)
 	main.empty:SetText(L.NOTHING)
 	main.empty:SetShown(#rows == 0)
+	ZoneBar()
+	if zoneOpen ~= "zones" and not measuring then
+		HideRowsFrom(main, 1)
+		main.headBand:Hide()
+		main.empty:Hide()
+		main.content:SetHeight(1)
+	end
 end
 
 -- ------------------------------------------------------------ the recipes view
@@ -823,10 +974,10 @@ end
 -- recipes, each once, from the lowest skill to the highest. A click on a
 -- recipe: the vendors who sell it, beside. Each part with its own head, in
 -- the head's larger font, and its own columns.
-local RANK_KEYS = { "name", "skill", "up", "from", "zone", "where", "dist" }
-local RECIPE_KEYS = { "name", "skill", "lvl", "cost", "zone", "vendors", "where", "dist" }
-local DROP_KEYS = { "name", "skill", "lvl", "mobs" }
-local QUEST_KEYS = { "name", "skill", "lvl", "from", "zone", "where", "dist" }
+local RANK_KEYS = { "name", "skill", "up", "from", "who", "zone", "where", "dist" }
+local RECIPE_KEYS = { "name", "skill", "lvl", "cost", "make", "zone", "vendors", "where", "dist" }
+local DROP_KEYS = { "name", "skill", "make", "lvl", "mobs" }
+local QUEST_KEYS = { "name", "skill", "make", "lvl", "from", "who", "zone", "where", "dist" }
 local RANK_WORD = { [1] = "ELITE", [2] = "RARE_ELITE", [3] = "BOSS", [4] = "RARE" }
 
 -- a mob's levels against yours: red well above you, grey well below
@@ -863,7 +1014,7 @@ end
 local function HeadRow(i, y, words)
 	local row = MainRow(i, y, ROW_H + 2, false, "head")
 	row.head = true
-	for key, word in pairs(words) do Put(row, key, word, "GameFontNormal", 1, 0.82, 0) end
+	for key, word in pairs(words) do Put(row, key, word, Look.HEAD, 1, 0.80, 0.39) end
 	return row
 end
 
@@ -873,20 +1024,57 @@ end
 -- you have; prices from Auctionator, moves from Auction House Assistant,
 -- each when that addon is on.
 local FARM_KEYS = { "name", "price", "trend", "have", "mobs" }
-local CRAFT_KEYS = { "name", "cost", "sale", "profit", "trend", "have" }
+-- each price with its profit right after it (user, 2026-12-28)
+local CRAFT_KEYS = { "name", "skill", "cost", "low", "nLow", "profit", "median", "nMedian", "profitMedian", "trend", "have" }
+
+-- Measuring only: the rows with the longest texts of each column will do, not
+-- the several hundred of every profession.
+local LONGEST = 12
+-- a row's icon and name: the item's; an enchant makes none, the spell's
+function UI.RowName(e)
+	if e.item then return ns.Reagents.ItemLabel(e.item) end
+	local icon = RA.RecipeIcon(e.rec)
+	return (icon and ("|T" .. icon .. ":14|t ") or "") .. "|cffffffff" .. e.rec.name .. "|r"
+end
+local function Longest(list, keys, cells)
+	if #list <= LONGEST * 4 then return list end
+	local len, keep, out = {}, {}, {}
+	local function Len(text)
+		return #(text:gsub("|T.-|t", "##"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+	end
+	for i, e in ipairs(list) do
+		local row = { name = Len(UI.RowName(e)) }
+		for key, cell in pairs(cells(e)) do row[key] = Len(type(cell) == "table" and tostring(cell[1]) or cell) end
+		len[i] = row
+	end
+	for _, key in ipairs(keys) do
+		local order = {}
+		for i = 1, #list do order[i] = i end
+		table.sort(order, function(a, b)
+			local x, y = len[a][key] or 0, len[b][key] or 0
+			if x ~= y then return x > y end
+			return a < b
+		end)
+		for k = 1, LONGEST do keep[order[k]] = true end
+	end
+	for i, e in ipairs(list) do if keep[i] then out[#out + 1] = e end end
+	return out
+end
 
 -- sort: { key = the column sorted by, set = fn(key) } makes the heads
 -- clickable, the sorted one white
-local function FillItems(kind, keys, heads, list, cells, click, sort)
+-- halves: where the width holds the table twice, the list's second half stands
+-- right of the first (user, 2026-12-28: five short columns over the whole
+-- width were mostly holes). It never asks for a wider window.
+local function FillItems(kind, keys, heads, list, cells, click, sort, halves)
 	UsePool(kind)
+	if measuring then list = Longest(list, keys, cells) end
 	local n, y, rows = 0, 0, {}
-	if #list > 0 then
-		n = 1
-		local head = HeadRow(n, y, heads)
-		rows[1] = head
-		y = y + ROW_H + 2
+	local function Head(i)
+		local head = HeadRow(i, 0, heads)
+		rows[#rows + 1] = head
 		if sort then
-			if sort.key then Put(head, sort.key, heads[sort.key], "GameFontNormal", 1, 1, 1) end
+			if sort.key then Put(head, sort.key, heads[sort.key], Look.HEAD, 1, 1, 1) end
 			-- the column under the cursor: the last whose left edge is left of it
 			head:SetScript("OnClick", function(self)
 				local x = GetCursorPosition() / self:GetEffectiveScale()
@@ -897,9 +1085,13 @@ local function FillItems(kind, keys, heads, list, cells, click, sort)
 				end
 				if pick then sort.set(pick) end
 			end)
-		else
-			head:SetScript("OnClick", nil)
 		end
+		return head
+	end
+	if #list > 0 then
+		n = 1
+		Head(n)
+		y = y + ROW_H + 2
 	end
 	local R = ns.Reagents
 	for k, e in ipairs(list) do
@@ -920,7 +1112,34 @@ local function FillItems(kind, keys, heads, list, cells, click, sort)
 		rows[#rows + 1] = row
 		y = y + ROW_H
 	end
-	if #rows > 0 then Need((Fit(rows, keys))) Fit(rows, keys, innerW) end
+	if #rows > 0 then
+		local w = Fit(rows, keys)
+		Need(w)
+		local half = math.floor((innerW - HALF_GAP) / 2)
+		if halves and w <= half then
+			local left = math.ceil(#list / 2)
+			local function Place(row, right, top)
+				row:ClearAllPoints()
+				row:SetPoint("TOPLEFT", right and innerW - half or 0, -top)
+				row:SetWidth(half)
+			end
+			Place(rows[1], false, 0)
+			for k = 1, #list do
+				local right = k > left
+				local line = right and k - left or k
+				Place(rows[k + 1], right, ROW_H + 2 + (line - 1) * ROW_H)
+				Shade(rows[k + 1], line % 2 == 0)
+			end
+			if #list > left then
+				n = n + 1
+				Place(Head(n), true, 0)
+			end
+			y = ROW_H + 2 + left * ROW_H
+			Fit(rows, keys, half)
+		else
+			Fit(rows, keys, innerW)
+		end
+	end
 	HideRowsFrom(main, n + 1)
 	main.content:SetHeight(math.max(1, y))
 	main.empty:ClearAllPoints()
@@ -930,6 +1149,7 @@ local function FillItems(kind, keys, heads, list, cells, click, sort)
 end
 
 local function Money(v) return v and ns.Reagents.Coins(v) or "" end
+local function Many(n) return n and { "\195\151" .. n, 0.6, 0.6, 0.6 } or "" end
 local function Gain(v)
 	if not v then return "" end
 	if v >= 0 then return { ns.Reagents.Coins(v), 0.25, 1, 0.25 } end
@@ -941,7 +1161,7 @@ end
 local farmSort = {}
 local function FillFarm()
 	local R = ns.Reagents
-	local list = R and R.FarmList and R.FarmList(RA.db.itemProf) or {}
+	local list = R and R.FarmList and R.FarmList(RA.db.itemProf, RA.db.future) or {}
 	if R and R.SortItems then R.SortItems(list, farmSort.key, farmSort.desc) end
 	FillItems("farm", FARM_KEYS, { name = L.FCOL_REAGENT, price = L.FCOL_PRICE, trend = L.FCOL_TREND,
 		have = L.SCOL_HAVE, mobs = L.FCOL_MOBS }, list, function(e)
@@ -951,17 +1171,23 @@ local function FillFarm()
 		if farmSort.key == key then farmSort.desc = not farmSort.desc
 		else farmSort.key, farmSort.desc = key, key ~= "name" end
 		UI.Refresh()
-	end })
+	end }, true)
 end
 
-local function FillCraft()
-	local R = ns.Reagents
-	local list = R and R.CraftList and R.CraftList(RA.db.itemProf) or {}
-	FillItems("craft", CRAFT_KEYS, { name = L.RCOL_RECIPE, cost = L.CCOL_COST, sale = L.CCOL_SALE,
-		profit = L.CCOL_PROFIT, trend = L.FCOL_TREND, have = L.SCOL_HAVE }, list, function(e)
-		return { cost = Money(e.cost), sale = Money(e.sale), profit = Gain(e.profit), trend = R.TrendText(e.trend),
-			have = (e.have or 0) > 0 and tostring(e.have) or "" }
-	end)
+-- A craft's numbers as cells, one row's in Craft and in an item's own window.
+local function CraftCells(e)
+	local none = AuctionHouseAssistant_Price and { "-", 0.6, 0.6, 0.6 } or ""
+	return { cost = Money(e.cost), low = e.low and Money(e.low) or none, nLow = e.nLow and Many(e.nLow) or none,
+		-- none known yet: a dash, the column stays (user, 2026-12-28)
+		median = e.median and Money(e.median) or none,
+		nMedian = e.nMedian and Many(e.nMedian) or none, profitMedian = e.profitMedian and Gain(e.profitMedian) or none,
+		profit = e.profit and Gain(e.profit) or none, trend = ns.Reagents.TrendText(e.trend), have = (e.have or 0) > 0 and tostring(e.have) or "" }
+end
+local function PutCells(row, cells)
+	for key, cell in pairs(cells) do
+		if type(cell) == "table" then Put(row, key, cell[1], nil, cell[2], cell[3], cell[4])
+		elseif cell ~= "" then Put(row, key, cell) end
+	end
 end
 
 local function ChooseRecipe(spell, isDrop)
@@ -983,10 +1209,25 @@ local function Unchoose()
 end
 
 -- ------------------------------------------------------------ parts that scroll
--- The Recipes tab's parts (Trainer, Recipe, Quest, Drop) show PART_ROWS rows at
--- most; the wheel over one moves its rows, at its end the window (user,
--- 2026-12-21). The ranks over the zones table: BOX_ROWS.
-local PART_ROWS, PART_STEP, BOX_ROWS = 10, 3, 5
+-- The Recipes tab's parts (Trainer, Recipe, Quest, Drop): one open at a time,
+-- a click on another's head opens that one instead (user, 2026-12-28: all open
+-- at once was too much to take in). It shows as many rows as the window holds
+-- (partRows); the wheel over one moves its rows, at its end the window (user,
+-- 2026-12-21). The trainer in the Zones tab: BOX_ROWS.
+local PART_STEP, BOX_ROWS = 3, 16
+local PART_GAP = 8
+local partRows, openPart = 10, nil   -- both set by FillRecipes
+local function TogglePart(name)
+	-- false: all closed by you; nil: never chosen, the recipes
+	RA.db.openPart = openPart ~= name and name or false
+	Unchoose()
+	UI.Refresh()
+end
+local function ToggleZonePart(name)
+	RA.db.zonePart = zoneOpen ~= name and name or false
+	Unchoose()
+	UI.Refresh()
+end
 local partOff, partsByKey, lastFill = {}, {}, nil
 local PartWheel -- below FillRecipes
 
@@ -1026,9 +1267,9 @@ local function PartBars(parts, owner)
 				bar:SetWidth(4)
 				bar.track = bar:CreateTexture(nil, "OVERLAY")
 				bar.track:SetAllPoints()
-				bar.track:SetColorTexture(0, 0, 0, 0.45)
+				bar.track:SetColorTexture(unpack(Look.WELL))
 				bar.thumb = bar:CreateTexture(nil, "OVERLAY", nil, 1)
-				bar.thumb:SetColorTexture(1, 0.82, 0, 0.7)
+				bar.thumb:SetColorTexture(unpack(Look.BRONZE))
 				owner.partBars[used] = bar
 			end
 			bar:SetFrameLevel(owner.content:GetFrameLevel() + 20) -- over the rows
@@ -1051,43 +1292,39 @@ end
 -- The profession's ranks still ahead: a head, then a row for each one who
 -- gives it, the nearest first: the zone, where there and how far (user,
 -- 2026-12-13). make(i, y, h, stripe, band) gives a row; in both views.
--- fold: the Recipes tab's part, its head folds it on a click (user,
--- 2026-12-21: every part there), with how many recipes the trainer
+-- Its head folds it on a click (user, 2026-12-21: every part there). recipesTab:
+-- the Recipes tab's part, else the Zones tab's; in Recipes with how many recipes the trainer
 -- teaches you now: "- Trainer (5 now)"; shown for those alone too.
 -- Returns the last row's number, the y under it, the rows, the ranks, the part.
-local function RankRows(make, prof, n, y, fold)
+local function RankRows(make, prof, n, y, recipesTab)
 	local rows = {}
 	local ranks = prof and RA.Ranks(prof) or {}
-	local now = fold and RA.TrainerNow and RA.TrainerNow(prof) or 0
+	local now = recipesTab and RA.TrainerNow and RA.TrainerNow(prof) or 0
 	if #ranks == 0 and now == 0 then return n, y, rows, ranks end
 	n = n + 1
 	local head = make(n, y, ROW_H + 2, false, "head")
 	head.head = true
-	local shut = fold and RA.db.rankShut
-	local title = L.RHEAD_RANKS
-	if fold then
-		title = (shut and "+ " or "- ") .. (now > 0 and L.RHEAD_RANKS_N:format(now) or L.RHEAD_RANKS)
-	end
-	for key, word in pairs({ name = title, up = L.RCOL_UPTO, skill = L.RCOL_SKILL, from = L.RCOL_FROM,
+	local shut
+	if recipesTab then shut = openPart ~= "ranks"
+	else shut = zoneOpen ~= "ranks" and not measuring end   -- the width is that of its rows, open or not
+	local title = (shut and "+ " or "- ") .. (now > 0 and L.RHEAD_RANKS_N:format(now) or L.RHEAD_RANKS)
+	for key, word in pairs({ name = title, up = L.RCOL_UPTO, skill = L.RCOL_SKILL, from = L.RCOL_FROM, who = L.RCOL_WHO,
 		zone = L.COL_ZONE, where = L.LIST_COL_WHERE, dist = L.LIST_COL_DIST }) do
-		Put(head, key, word, "GameFontNormal", 1, 0.82, 0)
+		Put(head, key, word, Look.HEAD, 1, 0.80, 0.39)
 	end
-	if fold then
-		head:SetScript("OnClick", function()
-			RA.db.rankShut = not RA.db.rankShut
-			UI.Refresh()
-		end)
-	end
+	head:SetScript("OnClick", function() (recipesTab and TogglePart or ToggleZonePart)("ranks") end)
 	rows[#rows + 1] = head
 	y = y + ROW_H + 2
-	local lines = {}
+	-- only trainers: the head says so, no column of the same word
+	local lines, mixed = {}, false
+	for _, rank in ipairs(ranks) do mixed = mixed or rank.kind ~= "trainer" end
 	for _, rank in ipairs(shut and {} or ranks) do
 		local sources = RA.RankSources(rank)
 		for i = 1, math.max(1, #sources) do   -- nobody known: the rank alone
 			lines[#lines + 1] = setmetatable({ where = sources[i] }, { __index = rank })
 		end
 	end
-	local pt = NewPart((fold and "ranks:" or "box:") .. tostring(prof), #lines, y, fold and PART_ROWS or BOX_ROWS)
+	local pt = NewPart((recipesTab and "ranks:" or "box:") .. tostring(prof), #lines, y, recipesTab and partRows or BOX_ROWS)
 	Wheel(pt, head)
 	for k, rank in ipairs(lines) do
 		n = n + 1
@@ -1098,28 +1335,35 @@ local function RankRows(make, prof, n, y, fold)
 		Put(row, "up", rank.cap)
 		Put(row, "skill", rank.recipe.skill or "")
 		if rank.ready then row.cells.skill:SetTextColor(0.25, 1, 0.25) else row.cells.skill:SetTextColor(1, 0.25, 0.25) end
-		Put(row, "from", RankWho(rank))
+		local from, who = RankFrom(rank)
+		if mixed then Put(row, "from", from) end
+		Put(row, "who", who)
 		local w = rank.where
 		if w then
 			if w.zone then Put(row, "zone", w.zone) end
-			Put(row, "where", Coords(w.x, w.y))
+			if w.x then Put(row, "where", Coords(w.x, w.y)) end
 			PutDist(row, "dist", w.yards, w.continent, true)
 		end
 		row:SetScript("OnEnter", function(self)
-			RowTip(self)
-			RankTip(GameTooltip, rank, prof)
-			if w then GameTooltip:AddLine(L.RANK_CLICK, 0.5, 0.8, 1) end
-			GameTooltip:Show()
+			PopStart()
+			RankPop(rank, prof)
+			if w and w.x then
+				PopLine()
+				PopRow(L.RANK_CLICK)
+			end
+			PopShow(self)
+			local win = main
+			pop.f:SetPoint("TOPLEFT", win, "TOPRIGHT", 3, (self:GetTop() or 0) - (win:GetTop() or 0))
 		end)
-		row:SetScript("OnLeave", GameTooltip_Hide)
+		row:SetScript("OnLeave", PopHide)
 		row:SetScript("OnClick", function() RankWaypoint(rank) end)
 		rows[#rows + 1] = row
 	end
 	return n, Bottom(pt), rows, ranks, pt
 end
 
--- The zones view: the ranks over the zones table, in a box of their own
--- (the table's heads stay fixed under it). Returns the box's height.
+-- The zones view: the ranks over the zones table and the zones' bar, in a box
+-- of their own (the table's heads stay fixed under it). Returns its height.
 local FillRankBox
 function FillRankBox(prof)
 	local box = main.rankBox
@@ -1144,7 +1388,12 @@ function FillRankBox(prof)
 	end
 	local n, y, rows, _, pt = RankRows(make, prof, 0, 0)
 	HideRowsFrom(box, n + 1)
-	if #rows == 0 then box:Hide() return 0 end
+	main.zoneBar = nil
+	if #rows == 0 then
+		zoneOpen = "zones"   -- alone: always open
+		box:Hide()
+		return 0
+	end
 	Need((Fit(rows, RANK_KEYS)))
 	Fit(rows, RANK_KEYS, innerW)
 	for _, row in ipairs(rows) do
@@ -1152,9 +1401,15 @@ function FillRankBox(prof)
 	end
 	pt.again = function() FillRankBox(prof) end
 	PartBars({ pt }, box)
+	y = y + PART_GAP
+	main.zoneBar = make(n + 1, y, ROW_H + 2, false, "head")
+	main.zoneBar.head = true
+	main.zoneBar:SetScript("OnClick", function() ToggleZonePart("zones") end)
+	ZoneBar()
+	y = y + ROW_H + 2
 	box:SetHeight(y)
 	box:Show()
-	return y + 8
+	return y + 2
 end
 
 local function FillRecipes(prof, drops, quests)
@@ -1162,28 +1417,41 @@ local function FillRecipes(prof, drops, quests)
 	lastFill = { prof, drops, quests }
 	local n, y = 0, 0
 	local rankRows, recipeRows, dropRows, questRows = {}, {}, {}, {}
-	-- Trainer, Recipe, Quest, Drop: at most PART_ROWS rows each, the rest
+	-- Trainer, Recipe, Quest, Drop: at most partRows rows, the rest
 	-- scrolled to inside the part (user, 2026-12-21); the column widths go by all.
 	local parts = {}
 	local function Part(name, count, top)
-		local pt = NewPart(tostring(prof) .. ":" .. name, count, top, PART_ROWS)
+		local pt = NewPart(tostring(prof) .. ":" .. name, count, top, partRows)
 		parts[#parts + 1] = pt
 		return pt
 	end
 	partsByKey = {}
+	-- the open part; it has nothing for this profession: the first that has
+	local ahead = prof and #RA.Ranks(prof) or 0
+	local taught = prof and RA.TrainerNow and RA.TrainerNow(prof) or 0
+	local has = { ranks = ahead > 0, recipes = #recipes > 0, quests = quests and #quests > 0 or false,
+		drops = drops and #drops > 0 or false }
+	openPart = RA.db.openPart
+	if openPart == nil then openPart = "recipes" end
+	if openPart and not has[openPart] then
+		openPart = nil
+		for _, name in ipairs({ "recipes", "quests", "drops", "ranks" }) do
+			if has[name] then openPart = name break end
+		end
+	end
+	local heads = (ahead > 0 or taught > 0) and 1 or 0
+	for name, any in pairs(has) do if any and name ~= "ranks" then heads = heads + 1 end end
+	partRows = math.max(5, math.floor((MAIN_H - TOP - 12 - heads * (ROW_H + 2 + PART_GAP)) / ROW_H))
 	local ranks
 	n, y, rankRows, ranks, parts[1] = RankRows(MainRow, prof, n, y, true)
-	if #rankRows > 0 then y = y + 8 end
-	local recipeShut = RA.db.recipeShut
+	if #rankRows > 0 then y = y + PART_GAP end
+	local recipeShut = openPart ~= "recipes"
 	if #recipes > 0 then
 		n = n + 1
 		local head = HeadRow(n, y, { name = (recipeShut and "+ " or "- ") .. L.RHEAD_RECIPE_N:format(#recipes),
-			skill = L.RCOL_SKILL, lvl = L.RCOL_LEVEL, cost = L.RCOL_COST,
+			skill = L.RCOL_SKILL, lvl = L.RCOL_LEVEL, cost = L.RCOL_COST, make = L.CCOL_COST,
 			zone = L.RCOL_NEAREST_ZONE, vendors = L.RCOL_VENDORS, where = L.LIST_COL_WHERE, dist = L.RCOL_NEAREST })
-		head:SetScript("OnClick", function()
-			RA.db.recipeShut = not RA.db.recipeShut
-			UI.Refresh()
-		end)
+		head:SetScript("OnClick", function() TogglePart("recipes") end)
 		recipeRows[#recipeRows + 1] = head
 		y = y + ROW_H + 2
 	end
@@ -1199,6 +1467,7 @@ local function FillRecipes(prof, drops, quests)
 		Put(row, "skill", rec.recipe.skill or "", nil, col[1], col[2], col[3])
 		PutLevel(row, "lvl", rec.recipe)
 		PutCost(row, "cost", rec.recipe)
+		PutMake(row, rec.recipe)
 		Put(row, "vendors", rec.count)
 		-- the nearest vendor's zone and place, on another continent too (user,
 		-- 2026-12-13: "coordinates everywhere"); the zones come nearest first
@@ -1230,16 +1499,13 @@ local function FillRecipes(prof, drops, quests)
 	-- a part that folds as the drops; the quest and who gives it, where;
 	-- a click puts a waypoint on the giver
 	if quests and #quests > 0 then
-		local shut = RA.db.questShut
-		if #recipeRows > 0 or #rankRows > 0 then y = y + 8 end
+		local shut = openPart ~= "quests"
+		if #recipeRows > 0 or #rankRows > 0 then y = y + PART_GAP end
 		n = n + 1
 		local head = HeadRow(n, y, { name = (shut and "+ " or "- ") .. L.RHEAD_QUEST:format(#quests),
-			skill = L.RCOL_SKILL, lvl = L.RCOL_LEVEL, from = L.RCOL_FROM, zone = L.COL_ZONE,
+			skill = L.RCOL_SKILL, make = L.CCOL_COST, lvl = L.RCOL_LEVEL, from = L.RANK_QUEST, who = L.RCOL_WHO, zone = L.COL_ZONE,
 			where = L.LIST_COL_WHERE, dist = L.LIST_COL_DIST })
-		head:SetScript("OnClick", function()
-			RA.db.questShut = not RA.db.questShut
-			UI.Refresh()
-		end)
+		head:SetScript("OnClick", function() TogglePart("quests") end)
 		questRows[#questRows + 1] = head
 		y = y + ROW_H + 2
 		local qp = Part("quests", shut and 0 or #quests, y)
@@ -1252,13 +1518,15 @@ local function FillRecipes(prof, drops, quests)
 			local col = RA.STATUS_COLOR[rec.status]
 			Put(row, "name", rec.name, nil, col[1], col[2], col[3])
 			Put(row, "skill", rec.recipe.skill or "", nil, col[1], col[2], col[3])
+			PutMake(row, rec.recipe)
 			-- the level you need: to take the quest, or to use what it makes
 			local lvl = math.max(RA.UseLevel(rec.recipe) or 0, rec.level or 0)
 			if lvl > 1 then
 				local low = lvl > (UnitLevel("player") or 0)
 				Put(row, "lvl", lvl, nil, low and 1 or 0.25, low and 0.25 or 1, 0.25)
 			end
-			Put(row, "from", RankWho({ kind = "quest", quest = rec.quest, where = rec.where }))
+			Put(row, "from", rec.quest)
+			Put(row, "who", rec.where and rec.where.name)
 			local w = rec.where
 			if w then
 				if w.zone then Put(row, "zone", w.zone) end
@@ -1284,16 +1552,13 @@ local function FillRecipes(prof, drops, quests)
 	-- folds at its head; a click on one shows beside the zones it drops in
 	-- and their mobs, as a bought recipe shows its vendors (user, 2026-12-13)
 	if drops and #drops > 0 then
-		local shut = RA.db.dropShut
-		if #recipeRows > 0 or #rankRows > 0 or #questRows > 0 then y = y + 8 end
+		local shut = openPart ~= "drops"
+		if #recipeRows > 0 or #rankRows > 0 or #questRows > 0 then y = y + PART_GAP end
 		n = n + 1
 		local head = HeadRow(n, y, { name = (shut and "+ " or "- ") .. L.RHEAD_DROP:format(#drops), skill = L.RCOL_SKILL,
-			lvl = L.RCOL_LEVEL,
+			make = L.CCOL_COST, lvl = L.RCOL_LEVEL,
 			mobs = L.RCOL_MOBS })
-		head:SetScript("OnClick", function()
-			RA.db.dropShut = not RA.db.dropShut
-			UI.Refresh()
-		end)
+		head:SetScript("OnClick", function() TogglePart("drops") end)
 		dropRows[#dropRows + 1] = head
 		y = y + ROW_H + 2
 		local dp = Part("drops", shut and 0 or #drops, y)
@@ -1306,6 +1571,7 @@ local function FillRecipes(prof, drops, quests)
 			local col = RA.STATUS_COLOR[rec.status]
 			Put(row, "name", rec.name, nil, col[1], col[2], col[3])
 			Put(row, "skill", rec.recipe.skill or "", nil, col[1], col[2], col[3])
+			PutMake(row, rec.recipe)
 			PutLevel(row, "lvl", rec.recipe)
 			Put(row, "mobs", rec.mobs)
 			row.rec, row.recipe, row.isDrop = rec, rec, true
@@ -1346,7 +1612,7 @@ function PartWheel(key, delta)
 	local off = math.min(math.max(pt.off - delta * PART_STEP, 0), pt.over)
 	if off == pt.off then
 		-- at its end: the window goes on
-		local sc = main.scroll
+		local sc = (pt.owner or main).scroll
 		local fn = sc and sc:GetScript("OnMouseWheel")
 		if fn then
 			fn(sc, delta)
@@ -1366,6 +1632,171 @@ function PartWheel(key, delta)
 	end
 end
 
+-- Craft: the recipes of the Recipes tab in the same parts, with the same counts
+-- (user, 2026-12-28: "not the same number, and not by where the recipe is
+-- from"), and before them the learned ones; in each the best profit first. An
+-- enchant makes nothing to sell: only what it costs. One part open at a time.
+local FillCraft
+do   -- a block: a file holds 200 locals
+local craftOf = {}   -- [profession] = its parts, found once for each gen
+local craftParts, craftOpen = {}, nil
+local CRAFT_HEADS = { learned = "CHEAD_LEARNED", recipes = "RHEAD_RECIPE_N", quests = "RHEAD_QUEST",
+	drops = "RHEAD_DROP", other = "CHEAD_OTHER" }
+local CRAFT_ORDER = { "learned", "recipes", "quests", "drops", "other" }
+local function CraftRecipes(prof, gen)
+	local kept = craftOf[prof]
+	if kept and kept.gen == gen then return kept end
+	local opts = { prof = prof, hideKnown = true }
+	local found = { gen = gen, learned = {}, recipes = RA.RecipesFrom(RA.BuildZones(opts)),
+		quests = RA.QuestRecipes(opts), drops = RA.DropRecipes(opts) or {}, other = {} }
+	local listed, bySpell = {}, {}
+	for _, key in ipairs({ "recipes", "quests", "drops" }) do
+		for _, rec in ipairs(found[key]) do listed[rec.spell] = true end
+	end
+	for _, recipe in ipairs((ns.Catalog or {})[prof] or {}) do
+		bySpell[recipe.spell] = recipe
+		if not recipe.rank and RA.Known(recipe.spell) then
+			found.learned[#found.learned + 1] = { spell = recipe.spell, recipe = recipe, prof = prof,
+				name = RA.SpellName(recipe.spell) or ("#" .. recipe.spell), status = "known" }
+		end
+	end
+	for _, f in ipairs((RA.FutureRecipes(prof))) do
+		if not listed[f.spell] then
+			found.other[#found.other + 1] = { spell = f.spell, recipe = bySpell[f.spell], prof = prof,
+				name = RA.SpellName(f.spell) or ("#" .. f.spell), status = f.status }
+		end
+	end
+	craftOf[prof] = found
+	return found
+end
+local function CraftRow(e)
+	local cells = CraftCells(e)
+	-- one not learned yet: the skill it needs, green to learn now, else red
+	local c = e.rec.status ~= "known" and RA.STATUS_COLOR[e.rec.status]
+	cells.skill = c and { e.rec.recipe.skill or "", c[1], c[2], c[3] } or ""
+	return cells
+end
+local function CraftHeads(title)
+	return { name = title, skill = L.RCOL_SKILL, cost = L.CCOL_COST, low = L.CCOL_LOW, median = L.CCOL_MEDIAN,
+		nLow = L.CCOL_QTY, nMedian = L.CCOL_QTY, profit = L.CCOL_PROFIT, profitMedian = L.CCOL_PROFIT,
+		trend = L.FCOL_TREND, have = L.SCOL_HAVE }
+end
+local function DrawCraft()
+	UsePool("craft")
+	partsByKey = {}
+	local n, y, open, bars = 0, 0, {}, {}
+	local room = math.max(5, math.floor((MAIN_H - main.tableTop - 12 - #craftParts * (ROW_H + 2 + PART_GAP)) / ROW_H))
+	for i, part in ipairs(craftParts) do
+		if i > 1 then y = y + PART_GAP end
+		n = n + 1
+		local shut = craftOpen ~= part.key
+		local title = (shut and "+ " or "- ") .. L[CRAFT_HEADS[part.key]]:format(#part.list)
+		local head = HeadRow(n, y, shut and { name = title } or CraftHeads(title))
+		head:SetScript("OnClick", function()
+			-- false: closed by you; nil: never chosen, the first
+			RA.db.craftPart = shut and part.key or false
+			UI.Refresh()
+		end)
+		y = y + ROW_H + 2
+		if shut then
+			Fit({ head }, { "name" }, innerW)
+		else
+			open[1] = head
+			local pt = NewPart("craft:" .. tostring(RA.db.itemProf) .. ":" .. part.key, #part.list, y, room)
+			pt.again = DrawCraft
+			bars[1] = pt
+			Wheel(pt, head)
+			for k, e in ipairs(part.list) do
+				n = n + 1
+				local row = MainRow(n, RowY(pt, k), ROW_H, k % 2 == 0)
+				AddRow(pt, row, k)
+				Put(row, "name", UI.RowName(e))
+				PutCells(row, CraftRow(e))
+				if not e.item then row.recipe = e.rec end
+				row:SetScript("OnEnter", function(self)
+					if not e.item then return RecipeTip(self) end
+					RowTip(self)
+					if GameTooltip.SetItemByID then GameTooltip:SetItemByID(e.item) end
+					GameTooltip:Show()
+				end)
+				row:SetScript("OnLeave", GameTooltip_Hide)
+				open[#open + 1] = row
+			end
+			y = Bottom(pt)
+		end
+	end
+	if open[1] then Fit(open, CRAFT_KEYS, innerW) end
+	for _, row in ipairs(open) do if row.out then row:Hide() end end
+	HideRowsFrom(main, n + 1)
+	PartBars(bars, main)
+	main.content:SetHeight(math.max(1, y))
+	main.empty:Hide()   -- nothing to list: nothing said
+end
+function FillCraft(gen)
+	local R = ns.Reagents
+	if not R then return end
+	local lists, have = {}, R.Bags()
+	for _, key in ipairs(CRAFT_ORDER) do lists[key] = {} end
+	for prof in pairs(RA.Skills()) do
+		if not GATHERING[prof] and (not RA.db.itemProf or RA.db.itemProf == prof) then
+			local found = CraftRecipes(prof, gen)
+			for _, key in ipairs(CRAFT_ORDER) do
+				for _, rec in ipairs((key == "learned" or RA.db.future) and found[key] or {}) do
+					local e = R.CraftOf(rec.spell, rec.recipe.creates, have)
+					e.rec = rec
+					table.insert(lists[key], e)
+				end
+			end
+		end
+	end
+	if measuring then
+		-- the width is that of all the parts, open or not
+		local all = {}
+		for _, key in ipairs(CRAFT_ORDER) do for _, e in ipairs(lists[key]) do all[#all + 1] = e end end
+		UsePool("craft")
+		local rows = { HeadRow(1, 0, CraftHeads(L.RCOL_RECIPE)) }
+		for k, e in ipairs(Longest(all, CRAFT_KEYS, CraftRow)) do
+			local row = MainRow(k + 1, k * ROW_H, ROW_H)
+			Put(row, "name", UI.RowName(e))
+			PutCells(row, CraftRow(e))
+			rows[#rows + 1] = row
+		end
+		Need((Fit(rows, CRAFT_KEYS)))
+		return HideRowsFrom(main, #rows + 1)
+	end
+	craftParts, craftOpen = {}, nil
+	for _, key in ipairs(CRAFT_ORDER) do
+		if #lists[key] > 0 then
+			table.sort(lists[key], function(a, b)
+				if a.profit ~= b.profit then return (a.profit or -math.huge) > (b.profit or -math.huge) end
+				local x, y = a.rec.recipe.skill or 0, b.rec.recipe.skill or 0
+				if x ~= y then return x < y end
+				return a.rec.spell < b.rec.spell
+			end)
+			craftParts[#craftParts + 1] = { key = key, list = lists[key] }
+			if RA.db.craftPart == key then craftOpen = key end
+		end
+	end
+	if not craftOpen and RA.db.craftPart ~= false and craftParts[1] then craftOpen = craftParts[1].key end
+	-- their medians, looked for while the auction house is open: the open part's first
+	if AuctionHouseAssistant_Search then
+		local ids, seen = {}, {}
+		for pass = 1, 2 do
+			for _, part in ipairs(craftParts) do
+				for _, e in ipairs((part.key == craftOpen) == (pass == 1) and part.list or {}) do
+					if e.item and not seen[e.item] then
+						seen[e.item] = true
+						ids[#ids + 1] = e.item
+					end
+				end
+			end
+		end
+		AuctionHouseAssistant_Search(ids, function() return main:IsVisible() and View() == "craft" end)
+	end
+	DrawCraft()
+end
+end
+
 -- Beside: the chosen recipe, then by continent (yours first) each zone that
 -- sells it (its levels, how far) and there its vendors (where each stands).
 local FillDropList
@@ -1383,7 +1814,7 @@ function FillRecipeList()
 		Icon(head, RA.RecipeIcon(rec), 4, 16)
 		local col = RA.STATUS_COLOR[rec.status]
 		head.span = true
-		Put(head, "name", rec.name, "GameFontHighlightSmall", col[1], col[2], col[3])
+		Put(head, "name", rec.name, Look.HEAD, col[1], col[2], col[3])
 		head.recipe = rec
 		head:SetScript("OnEnter", RecipeTip)
 		head:SetScript("OnLeave", GameTooltip_Hide)
@@ -1412,14 +1843,14 @@ function FillRecipeList()
 			n = n + 1
 			local cr = NextRow(n, y, ROW_H)
 			cr.span = true
-			Put(cr, "name", k ~= "?" and k or L.ELSEWHERE, "GameFontHighlightSmall", 0.55, 0.75, 1)
+			Put(cr, "name", k ~= "?" and k or L.ELSEWHERE, "GameFontHighlight", 0.55, 0.75, 1)
 			y = y + ROW_H
 			for _, z in ipairs(groups[k].zones) do
 				local zone = z.zone
 				n = n + 1
 				local zr = NextRow(n, y, ROW_H)
 				zr.indent = 18
-				Put(zr, "name", zone.here and (zone.name .. "  |cff40ff40(" .. L.HERE .. ")|r") or zone.name, nil, 1, 1, 1)
+				Put(zr, "name", zone.name, nil, 1, 1, 1)
 				if zone.minLevel then Put(zr, "lvl", LevelText(zone), nil, LevelColor(zone)) end
 				PutDist(zr, "dist", z.yards)
 				y = y + ROW_H
@@ -1446,7 +1877,7 @@ local function ShowMobs(title, mobs, map, x, y, name)
 		for _, p in ipairs(mob.spawns or {}) do dots[#dots + 1] = { p[1], p[2], p[3], mob.name, lv } end
 	end
 	if ns.ReagentMap and ns.ReagentMap.ShowDots then ns.ReagentMap.ShowDots(title, "drop", dots) end
-	RA.Waypoint(map, x, y, name)
+	RA.Waypoint(map, x, y, name, true)
 end
 
 -- Beside, for a recipe that drops: by continent (yours first) the zones it
@@ -1464,7 +1895,7 @@ function FillDropList()
 		Icon(head, RA.RecipeIcon(rec), 4, 16)
 		local col = RA.STATUS_COLOR[rec.status]
 		head.span = true
-		Put(head, "name", rec.name, "GameFontHighlightSmall", col[1], col[2], col[3])
+		Put(head, "name", rec.name, Look.HEAD, col[1], col[2], col[3])
 		head.recipe = rec
 		head:SetScript("OnEnter", RecipeTip)
 		head:SetScript("OnLeave", GameTooltip_Hide)
@@ -1491,13 +1922,13 @@ function FillDropList()
 			n = n + 1
 			local cr = NextRow(n, y, ROW_H)
 			cr.span = true
-			Put(cr, "name", k ~= "?" and k or L.ELSEWHERE, "GameFontHighlightSmall", 0.55, 0.75, 1)
+			Put(cr, "name", k ~= "?" and k or L.ELSEWHERE, "GameFontHighlight", 0.55, 0.75, 1)
 			y = y + ROW_H
 			for _, zone in ipairs(groups[k].zones) do
 				n = n + 1
 				local zr = NextRow(n, y, ROW_H)
 				zr.indent = 18
-				Put(zr, "name", zone.here and (zone.name .. "  |cff40ff40(" .. L.HERE .. ")|r") or zone.name, nil, 1, 1, 1)
+				Put(zr, "name", zone.name, nil, 1, 1, 1)
 				if zone.minLevel then Put(zr, "lvl", LevelText(zone), nil, LevelColor(zone)) end
 				PutDist(zr, "dist", zone.yards)
 				local first = zone.mobs[1]
@@ -1513,7 +1944,7 @@ function FillDropList()
 					mr.indent = 30
 					local word = RANK_WORD[mob.rank]
 					local name = word and (mob.name .. "  |cff999999(" .. L["MOB_" .. word] .. ")|r") or mob.name
-					Put(mr, "name", name, "GameFontNormalSmall", 1, 0.45, 0.35)
+					Put(mr, "name", name, "GameFontNormal", 1, 0.45, 0.35)
 					if mob.lo > 0 then
 						Put(mr, "lvl", mob.lo == mob.hi and tostring(mob.lo) or (mob.lo .. "-" .. mob.hi), nil,
 							MobLevelColor(mob.lo, mob.hi))
@@ -1535,6 +1966,179 @@ function FillDropList()
 	list:SetShown(rec ~= nil)
 end
 
+-- ------------------------------------------------------------ an item's recipes
+-- A window of its own on a Ctrl-click on an item (user, 2026-12-28): on top how
+-- it is made, then what it goes into, a fold for each profession, yours open;
+-- as you left them until you log out. Of a profession's recipes the ten that
+-- gain most, the rest under the wheel: the next professions are to be seen
+-- (user, 2026-12-28).
+local used, folds = nil, {}
+local USED_MOST = 10
+local USED_TOP = 38
+local function UsedWindow()
+	used = Window("RecipeAssistantUsed", 300, 200)
+	Movable(used, "usedPos")
+	used:HookScript("OnDragStop", function() used:Pin() end)
+	-- held by its top: it grows down
+	function used:Pin()
+		local x, y = self:GetLeft(), self:GetTop()
+		if not (x and y) then return end
+		self:ClearAllPoints()
+		self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+		RA.db.usedPos = { "TOPLEFT", "BOTTOMLEFT", x, y }
+	end
+	local pos = RA.db.usedPos
+	if type(pos) == "table" then used:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
+	else used:SetPoint("TOPLEFT", UIParent, "CENTER", -150, 240) end
+	tinsert(UISpecialFrames, "RecipeAssistantUsed")
+	ScrollArea(used, USED_TOP, 12)
+	used.scroll.scrollBarHideable = true   -- the game hides its bar by itself then
+end
+
+local FillUsed
+-- again: only moved or folded, the numbers as they were
+function FillUsed(again)
+	local item, R = used.item, ns.Reagents
+	if not again then used.gains = {} end
+	local gains, parts = used.gains, {}
+	used.titleText:SetText(R.ItemLabel(item))
+	local n, y = 0, 0
+	local function Line(at, band)
+		n = n + 1
+		local row = NextRow(n, at, band == "head" and ROW_H + 2 or ROW_H, band, used)
+		row.head, row.out = band == "head", nil
+		row:EnableMouseWheel(false)
+		row:SetScript("OnMouseWheel", nil)
+		return row
+	end
+	local function Next(band)
+		local row = Line(y, band)
+		y = y + row:GetHeight()
+		return row
+	end
+	local function Head(name, words)
+		local row = Next("head")
+		Put(row, "name", name, Look.HEAD, unpack(Look.GOLD))
+		for key, word in pairs(words) do Put(row, key, word, Look.HEAD, unpack(Look.GOLD)) end
+		return row
+	end
+	local made, goes, have = {}, {}, R.Bags()
+	local how = R.HowMade(item)
+	if how then
+		-- the profession and its level, a column each (user, 2026-12-28)
+		local head = Head(RA.ProfessionName(how.prof), { skill = how.skill and RA.LevelText(how.prof, how.skill, L.USED_LEVEL .. " " .. how.skill) or "",
+			count = L.USED_QTY, price = L.USED_PRICE,
+			total = L.SCOL_TOTAL, trend = L.FCOL_TREND, have = L.SCOL_HAVE })
+		made[1] = head
+		for _, r in ipairs(how.reagents) do
+			local row = Next()
+			made[#made + 1] = row
+			Put(row, "name", R.ItemLabel(r.item))
+			Put(row, "count", r.count)
+			PutCells(row, { price = Money(r.price), total = Money(r.price and r.price * r.count), trend = R.TrendText(R.AhTrend(r.item)),
+				have = have[r.item] and tostring(have[r.item]) or "" })
+			row:SetScript("OnEnter", function(self)
+				RowTip(self)
+				GameTooltip:SetItemByID(r.item)
+				GameTooltip:Show()
+			end)
+			row:SetScript("OnLeave", GameTooltip_Hide)
+		end
+	end
+	local groups = R.UsedIn(item)
+	if groups then
+		if how then y = y + 8 end
+		-- and all that Craft says of each (user, 2026-12-28)
+		goes[1] = Head(L.USED_IN, { skill = L.USED_LEVEL, count = L.USED_QTY, cost = L.CCOL_COST, low = L.CCOL_LOW,
+			median = L.CCOL_MEDIAN, nLow = L.CCOL_QTY, nMedian = L.CCOL_QTY, profit = L.CCOL_PROFIT, profitMedian = L.CCOL_PROFIT, trend = L.FCOL_TREND, have = L.SCOL_HAVE })
+		for _, g in ipairs(groups) do
+			local open = folds[g.prof]
+			if open == nil then open = g.mine end
+			local band = Next(true)
+			goes[#goes + 1] = band
+			Icon(band, RA.ProfessionIcon(g.prof), 4, 14)
+			Put(band, "name", ("%s %s (%d)"):format(open and "-" or "+", RA.ProfessionName(g.prof), #g.recipes),
+				Look.HEAD, 1, 1, 1)
+			Put(band, "skill", R.Range(g), nil, 1, 1, 1)
+			band:SetScript("OnClick", function()
+				folds[g.prof] = not open
+				FillUsed(true)
+			end)
+			for _, u in ipairs(open and g.recipes or {}) do
+				gains[u.spell] = gains[u.spell] or R.CraftOf(u.spell, u.recipe.creates, have)
+			end
+			if open then
+				-- no gain known: after the others, by the skill they need
+				local at = {}
+				for k, u in ipairs(g.recipes) do at[u] = k end
+				table.sort(g.recipes, function(a, b)
+					local x, z = gains[a.spell].profit or -math.huge, gains[b.spell].profit or -math.huge
+					if x ~= z then return x > z end
+					return at[a] < at[b]
+				end)
+			end
+			local pt = NewPart("used" .. g.prof, open and #g.recipes or 0, y, USED_MOST)
+			pt.owner, pt.again = used, function() FillUsed(true) end
+			parts[#parts + 1] = pt
+			for k, u in ipairs(open and g.recipes or {}) do
+				local r = { spell = u.spell, recipe = u.recipe, prof = g.prof, name = RA.SpellName(u.spell) or "?",
+					status = RA.Status(u.recipe, g.prof) }
+				local row, c = Line(RowY(pt, k)), RA.STATUS_COLOR[r.status]
+				Shade(row, (k - pt.off) % 2 == 0)
+				AddRow(pt, row, k)
+				goes[#goes + 1] = row
+				Icon(row, RA.RecipeIcon(r), 22, 14)
+				Put(row, "name", r.name, nil, c[1], c[2], c[3])
+				Put(row, "skill", u.recipe.skill or "", nil, c[1], c[2], c[3])
+				Put(row, "count", u.count)
+				PutCells(row, CraftCells(gains[u.spell]))
+				row.recipe = r
+				row:SetScript("OnEnter", RecipeTip)
+				row:SetScript("OnLeave", GameTooltip_Hide)
+				row:SetScript("OnClick", function(self) if IsShiftKeyDown() then LinkRecipe(self.recipe) end end)
+			end
+			y = Bottom(pt)
+		end
+	end
+	if n == 0 then used:Hide() return end
+	HideRowsFrom(used, n + 1)
+	-- both tables as wide as the wider one, and never narrower than they were:
+	-- a fold must not move the window's edge
+	local MADE = { "name", "skill", "count", "price", "total", "trend", "have" }
+	local GOES = { "name", "skill", "count", "cost", "low", "nLow", "profit", "median", "nMedian", "profitMedian", "trend", "have" }
+	local w = math.max(200, used.wide or 0, math.ceil(TextW(used.titleText)) + 40)
+	if made[1] then w = math.max(w, (Fit(made, MADE, nil, nil, "skill"))) end
+	if goes[1] then w = math.max(w, (Fit(goes, GOES))) end
+	used.wide = w
+	if made[1] then Fit(made, MADE, w, nil, "skill") end
+	if goes[1] then Fit(goes, GOES, w) end
+	for _, row in ipairs(goes) do if row.out then row:Hide() end end
+	PartBars(parts, used)
+	-- as high as its rows; a scroll bar only when they don't fit
+	local room = MAIN_H - USED_TOP - 12
+	local scrolls = y > room
+	used.scroll:SetPoint("BOTTOMRIGHT", scrolls and -30 or -10, 12)
+	if used.scroll.ScrollBar then used.scroll.ScrollBar:SetShown(scrolls) end
+	used.content:SetSize(w, y)
+	used:SetSize(w + (scrolls and 40 or 20), USED_TOP + math.min(y, room) + 12)
+end
+
+function UI.ShowUsed(item)
+	local R = ns.Reagents
+	if not (R.HowMade(item) or R.IsUsed(item)) then return end
+	if not used then UsedWindow() end
+	if used.item ~= item then
+		used.item, used.wide = item, nil
+		for key in pairs(partOff) do if key:find("^used") then partOff[key] = nil end end
+		used.scroll:SetVerticalScroll(0)
+	end
+	FillUsed()
+	used:Show()
+	used:Raise()
+	-- the click that opened it brings its own window up too, maybe after this
+	C_Timer.After(0, function() if used:IsShown() then used:Raise() end end)
+end
+
 -- ------------------------------------------------------------ profession tiles
 -- Your professions as tiles above the table (user, 2026-12-13): the first
 -- row your main ones (two at most), the second the three secondary ones.
@@ -1542,11 +2146,14 @@ end
 -- later (red). A click shows only that profession in the table and the
 -- list; a click on the chosen one shows all of them again.
 local SECONDARY = { 185, 129, 356 }   -- Cooking, First Aid, Fishing
-local IS_SECONDARY = { [185] = true, [129] = true, [356] = true }
+local IS_SECONDARY = RA.IS_SECONDARY
 -- the name and skill above a thin line, what you can learn under it (user,
 -- 2026-12-13: the counts under the main things, the tiles narrower)
-local TILE_H, TILE_GAP = 54, 6
-local TILES_TOP = 58
+local TILE_H, TILE_GAP = 58, 6
+-- Farm and Craft: without the recipes to learn (user, 2026-12-28), so much lower,
+-- and what is under them so much higher
+local TILE_LESS = 22
+local TILES_TOP = 90
 local tiles = {}
 
 -- recipes to learn now / later by profession, each recipe once
@@ -1572,9 +2179,11 @@ end
 -- Journeyman and Expert are still to learn there)
 local function TileLive(prof, stats)
 	if not prof then return false end
-	-- Farm: your gathering professions; Craft: the others you have
+	-- Farm: your gathering professions, with the tick all, for what their
+	-- recipes ahead take; Craft: the others you have
 	if ITEM_VIEW[View()] then
-		return RA.Skills()[prof] ~= nil and (GATHERING[prof] or false) == (View() == "farm")
+		return RA.Skills()[prof] ~= nil and ((GATHERING[prof] or false) == (View() == "farm")
+			or View() == "farm" and RA.db.future or false)
 	end
 	local s = stats[prof]
 	if s and s.now + s.later > 0 then return true end
@@ -1593,33 +2202,31 @@ local function Primaries()
 end
 
 local function TileTip(self)
-	GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+	PopStart()
 	local skill = self.prof and RA.Skills()[self.prof]
-	GameTooltip:AddLine(self.prof and RA.ProfessionName(self.prof) or L.PROF_NONE, 1, 0.82, 0)
+	PopRow(self.prof and RA.ProfessionName(self.prof) or L.PROF_NONE,
+		self.prof and (skill and ("%d / %d"):format(skill.rank, skill.maxRank) or L.PROF_NONE),
+		self.rank and self.rank.capped and ORANGE, true)
 	if self.prof then
-		GameTooltip:AddLine(skill and L.PROF_SKILL:format(skill.rank, skill.maxRank) or L.PROF_NONE, 0.8, 0.8, 0.8)
 		local s = self.stats
-		if s and (s.now + s.later) > 0 then
+		if s and s.now + s.later > 0 and not ITEM_VIEW[View()] then
 			-- what the numbers count, said (user, 2026-12-13: "4 — of what?")
-			if s.now > 0 then
-				GameTooltip:AddLine(s.now == 1 and L.TILE_NOW_1 or L.TILE_NOW:format(s.now), 0.25, 1, 0.25, true)
-			end
-			if s.later > 0 then
-				GameTooltip:AddLine(s.later == 1 and L.TILE_LATER_1 or L.TILE_LATER:format(s.later), 1, 0.25, 0.25, true)
-			end
-		else
-			GameTooltip:AddLine(L.TILE_NONE, 0.6, 0.6, 0.6)
+			PopLine()
+			PopRow(L.TAB_RECIPES, nil, nil, true)
+			if s.now > 0 then PopRow(L.TIP_NOW, tostring(s.now), GREEN) end
+			if s.later > 0 then PopRow(L.TIP_LATER, tostring(s.later), RED) end
 		end
 		if self.rank then
-			GameTooltip:AddLine(" ")
-			RankTip(GameTooltip, self.rank, self.prof)
+			PopLine()
+			RankPop(self.rank, self.prof)
 		end
 		if self.live and not (View() == "recipes" and RA.db.prof == self.prof) then
-			local all = View() == "zones" and RA.db.prof == self.prof
-			GameTooltip:AddLine(all and L.TILE_CLICK_ALL or L.TILE_CLICK, 0.5, 0.8, 1, true)
+			PopLine()
+			PopRow(View() == "zones" and RA.db.prof == self.prof and L.TILE_CLICK_ALL or L.TILE_CLICK)
 		end
 	end
-	GameTooltip:Show()
+	PopShow(self)
+	pop.f:SetPoint("TOPLEFT", self, "BOTTOMLEFT", 0, -4)
 end
 
 local function Tile(i)
@@ -1629,42 +2236,36 @@ local function Tile(i)
 	t:SetHeight(TILE_H)
 	local bg = t:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
-	bg:SetColorTexture(0, 0, 0, 0.35)
-	t.bg = bg
-	local edge = t:CreateTexture(nil, "BORDER")
-	edge:SetPoint("TOPLEFT", -1, 1)
-	edge:SetPoint("BOTTOMRIGHT", 1, -1)
-	edge:SetColorTexture(0.6, 0.45, 0.15, 0.5)
-	t.edge = edge
-	bg:SetDrawLayer("BORDER", 1)
+	bg:SetColorTexture(unpack(Look.CARD))
+	t.Edge = Look.Edge(t, 0, MID)
 	local hl = t:CreateTexture(nil, "HIGHLIGHT")
 	hl:SetAllPoints()
-	hl:SetColorTexture(1, 1, 1, 0.08)
+	hl:SetColorTexture(0.35, 0.75, 0.85, 0.10)
 	t.hl = hl
 	t.icon = t:CreateTexture(nil, "ARTWORK")
 	t.icon:SetSize(26, 26)
 	t.icon:SetPoint("TOPLEFT", 5, -5)
-	t.name = Font(t, "GameFontNormal")
+	t.name = Look.Big(Font(t, "GameFontNormal"))
 	t.name:SetPoint("TOPLEFT", t.icon, "TOPRIGHT", 7, 0)
-	t.skill = Font(t, "GameFontHighlightSmall", 0.75, 0.75, 0.75)
+	t.skill = Font(t, "GameFontHighlight", 0.75, 0.75, 0.75)
 	t.skill:SetPoint("BOTTOMLEFT", t.icon, "BOTTOMRIGHT", 7, 0)
 	t.name:SetPoint("RIGHT", -6, 0)
 	local line = t:CreateTexture(nil, "ARTWORK")
 	line:SetHeight(1)
 	line:SetPoint("TOPLEFT", 6, -36)
 	line:SetPoint("TOPRIGHT", -6, -36)
-	line:SetColorTexture(0.6, 0.45, 0.15, 0.6)
+	line:SetColorTexture(unpack(Look.DIM))
 	t.line = line
 	-- the counts said with their words (user, 2026-12-13: two bare numbers
 	-- "look like random numbers")
 	-- now always on the left, later always at the same place right of it,
 	-- also when one of them is not there (user, 2026-12-13)
-	t.count = Font(t, "GameFontHighlightSmall")
+	t.count = Font(t, "GameFontHighlight")
 	t.count:SetPoint("BOTTOMLEFT", 8, 5)
-	t.count2 = Font(t, "GameFontHighlightSmall")
+	t.count2 = Font(t, "GameFontHighlight")
 	t.count2:SetPoint("BOTTOMLEFT", 62, 5)
 	t:SetScript("OnEnter", TileTip)
-	t:SetScript("OnLeave", GameTooltip_Hide)
+	t:SetScript("OnLeave", PopHide)
 	t:SetScript("OnClick", function(self)
 		if not (self.prof and self.live) then return end
 		Unchoose()
@@ -1672,95 +2273,92 @@ local function Tile(i)
 		elseif ITEM_VIEW[View()] then RA.db.itemProf = (RA.db.itemProf ~= self.prof) and self.prof or nil
 		else RA.db.prof = (RA.db.prof ~= self.prof) and self.prof or nil end
 		UI.Refresh()
-		if GameTooltip:GetOwner() == self then TileTip(self) end
+		if pop.owner == self then TileTip(self) end
 	end)
 	tiles[i] = t
 	return t
 end
 
 -- All in one row, the main professions first (user, 2026-12-13: "not these
--- stretched sausages, all five in one row"); each no narrower than this.
-local TILE_MIN = 104
+-- stretched sausages, all five in one row"), from edge to edge as the search
+-- under them (user, 2026-12-28: no empty sides).
+local TILE_SIDE, COUNT_GAP = 10, 10
 local function FillTiles(stats)
 	local skills = RA.Skills()
 	local ids = {}
 	for _, id in ipairs(Primaries()) do ids[#ids + 1] = id end
 	if #ids == 0 then ids[1] = false end   -- no main profession: one empty tile
 	for _, id in ipairs(SECONDARY) do ids[#ids + 1] = id end
-	Need(#ids * TILE_MIN + TILE_GAP * (#ids - 1))
-	local width = innerW
-	local rows = { ids }
-	local i = 0
-	for r, ids in ipairs(rows) do
-		local n = #ids
-		local w = (width - TILE_GAP * (n - 1)) / n
-		for k, prof in ipairs(ids) do
-			i = i + 1
-			local t = Tile(i)
-			t:ClearAllPoints()
-			t:SetPoint("TOPLEFT", 20 + (k - 1) * (w + TILE_GAP), -(TILES_TOP + (r - 1) * (TILE_H + TILE_GAP)))
-			t:SetWidth(w)
-			t.prof = prof or nil
-			local s = prof and stats[prof] or { now = 0, later = 0 }
-			t.stats = s
-			local skill = prof and skills[prof]
-			local chosen = prof and Chosen() == prof
-			t.icon:SetTexture(prof and RA.ProfessionIcon(prof) or nil)
-			t.icon:SetShown(prof and true or false)
-			t.name:SetText(prof and RA.ProfessionName(prof) or L.PROF_NONE)
-			t.skill:SetText(skill and ("%d / %d"):format(skill.rank, skill.maxRank) or (prof and L.PROF_NONE or ""))
-			local rank = prof and RA.NextRank(prof)
-			t.rank = rank
-			if rank and rank.capped then t.skill:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
-			else t.skill:SetTextColor(0.75, 0.75, 0.75) end
-			local function said(n, color, word)
-				return n > 0 and (color .. n .. "|r |cff999999" .. word:lower() .. "|r") or ""
-			end
-			local now, later = said(s.now, "|cff40ff40", L.COL_NOW), said(s.later, "|cffff4040", L.COL_LATER)
-			t.count:SetText(now)
-			t.count2:SetText(later)
-			-- nothing to learn: no line either, the name and skill in the
-			-- tile's middle (user, 2026-12-13)
-			local any = now ~= "" or later ~= ""
-			t.line:SetShown(any)
-			-- the icon with its two lines in the tile's middle, and the counts'
-			-- pair too: now and later at the same places in every tile, as
-			-- the tiles are as wide (user, 2026-12-13: "centre the texts")
-			local function TW(fs)
-				local v = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
-				return tonumber(v) or 0
-			end
-			local avail = w - 12
-			local block = math.min(avail, 26 + 7 + math.max(TW(t.name), TW(t.skill)))
-			local x = 6 + math.floor((avail - block) / 2)
-			t.icon:ClearAllPoints()
-			if any then t.icon:SetPoint("TOPLEFT", x, -5) else t.icon:SetPoint("LEFT", x, 0) end
-			local PAIR, LATER_AT = 110, 54
-			local cx = math.max(6, math.floor((w - PAIR) / 2))
-			t.count:ClearAllPoints()
-			t.count:SetPoint("BOTTOMLEFT", cx, 5)
-			t.count2:ClearAllPoints()
-			t.count2:SetPoint("BOTTOMLEFT", cx + LATER_AT, 5)
-			-- no recipe to buy: a dim tile that takes no click (user, 2026-12-13:
-			-- "an empty list makes no sense"); its tooltip still tells the rank
-			local live = TileLive(prof, stats)
-			t.live = live
-			t.hl:SetShown(live)
-			t:SetAlpha(live and 1 or 0.45)
-			t.name:SetTextColor(1, chosen and 1 or 0.82, chosen and 1 or 0)
-			-- the chosen one dark with a gold edge, its words readable (user,
-			-- 2026-12-13: a gold fill made them unreadable)
-			if chosen then
-				t.bg:SetColorTexture(0.06, 0.05, 0.02, 0.9)
-				t.edge:SetColorTexture(1, 0.82, 0, 1)
-			else
-				t.bg:SetColorTexture(0, 0, 0, 0.35)
-				t.edge:SetColorTexture(0.6, 0.45, 0.15, 0.5)
-			end
-			t:Show()
-		end
+	local function TW(fs)
+		local v = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
+		return tonumber(v) or 0
 	end
-	for j = i + 1, #tiles do tiles[j]:Hide() end
+	-- the texts first: the widest of each decide for all the tiles
+	local titleW, nowW, laterW = 0, 0, 0
+	for i, prof in ipairs(ids) do
+		local t = Tile(i)
+		t.prof = prof or nil
+		local s = prof and stats[prof] or { now = 0, later = 0 }
+		t.stats = s
+		local skill = prof and skills[prof]
+		local chosen = prof and Chosen() == prof
+		t.icon:SetTexture(prof and RA.ProfessionIcon(prof) or nil)
+		t.icon:SetShown(prof and true or false)
+		t.name:SetText(prof and RA.ProfessionName(prof) or L.PROF_NONE)
+		t.skill:SetText(skill and ("%d / %d"):format(skill.rank, skill.maxRank) or (prof and L.PROF_NONE or ""))
+		local rank = prof and RA.NextRank(prof)
+		t.rank = rank
+		if rank and rank.capped then t.skill:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
+		else t.skill:SetTextColor(0.75, 0.75, 0.75) end
+		local function said(n, color, word)
+			return n > 0 and (color .. n .. "|r |cff999999" .. word:lower() .. "|r") or ""
+		end
+		local now, later = said(s.now, "|cff40ff40", L.COL_NOW), said(s.later, "|cffff4040", L.COL_LATER)
+		if ITEM_VIEW[View()] then now, later = "", "" end
+		t:SetHeight(TILE_H - (ITEM_VIEW[View()] and TILE_LESS or 0))
+		t.count:SetText(now)
+		t.count2:SetText(later)
+		-- nothing to learn: no line either (user, 2026-12-13); the name and
+		-- skill as high as the others' (user, 2026-12-28)
+		t.line:SetShown(now ~= "" or later ~= "")
+		titleW = math.max(titleW, TW(t.name), TW(t.skill))
+		nowW, laterW = math.max(nowW, TW(t.count)), math.max(laterW, TW(t.count2))
+		-- no recipe to buy: a dim tile that takes no click (user, 2026-12-13:
+		-- "an empty list makes no sense"); its tooltip still tells the rank
+		local live = TileLive(prof, stats)
+		t.live = live
+		t.hl:SetShown(live)
+		t:SetAlpha(live and 1 or 0.45)
+		t.name:SetTextColor(unpack(chosen and Look.GOLD or Look.WHITE))
+		-- the chosen one with a gold edge, its words readable (user,
+		-- 2026-12-13: a gold fill made them unreadable)
+		t.Edge(chosen and Look.GOLD or MID)
+		t:Show()
+	end
+	local laterAt = nowW > 0 and nowW + COUNT_GAP or 0
+	local pair = math.ceil(laterAt + laterW)
+	local w = math.ceil(math.max(26 + 7 + titleW, pair)) + 2 * TILE_SIDE
+	local gaps = TILE_GAP * (#ids - 1)
+	Need(#ids * w + gaps - 20)   -- the row is 20 wider than the tables: over the scroll bar too
+	w = math.max(w, math.floor((innerW + 20 - gaps) / #ids))
+	for i = 1, #ids do
+		local t = tiles[i]
+		t:ClearAllPoints()
+		t:SetPoint("TOPLEFT", 10 + (i - 1) * (w + TILE_GAP), -TILES_TOP)
+		t:SetWidth(w)
+		-- the icon with its two lines in the tile's middle, and the counts'
+		-- pair too: now and later at the same places in every tile, as
+		-- the tiles are as wide (user, 2026-12-13: "centre the texts")
+		local x = math.floor((w - 26 - 7 - math.max(TW(t.name), TW(t.skill))) / 2)
+		t.icon:ClearAllPoints()
+		t.icon:SetPoint("TOPLEFT", x, -5)
+		local cx = math.floor((w - pair) / 2)
+		t.count:ClearAllPoints()
+		t.count:SetPoint("BOTTOMLEFT", cx, 5)
+		t.count2:ClearAllPoints()
+		t.count2:SetPoint("BOTTOMLEFT", cx + laterAt, 5)
+	end
+	for j = #ids + 1, #tiles do tiles[j]:Hide() end
 end
 
 -- The tables' width set to what they asked for (not narrower than the
@@ -1774,37 +2372,57 @@ local function Widen(need)
 	main:SetWidth(w + 40)
 	main.headBand:SetWidth(w)
 	main.rankBox:SetWidth(w)
+	main.LayTabs()
 	return true
 end
 
--- The width is the widest of every profession's tables in both views, so
--- it does not jump from tile to tile (user, 2026-12-13): measured when the
--- window opens and when the data changes; measuring fills the tables only.
+-- The window as high as what it holds, up to MAIN_H, then it scrolls (user,
+-- 2026-12-28: a third of it stood empty). Held by its top (Pin): only its lower
+-- edge moves.
+local function Tall()
+	if not main.pinned then main:Pin() end
+	if not main.pinned then return end
+	local h = math.ceil(main.tableTop + main.content:GetHeight() + (main.empty:IsShown() and 40 or 0) + 12)
+	main:SetHeight(math.min(MAIN_H, h))
+	if main.scroll.ScrollBar then main.scroll.ScrollBar:SetShown(h > MAIN_H) end
+end
+
+-- The width is the widest of every profession's tables in the tab, so
+-- it does not jump from tile to tile (user, 2026-12-13), nor from tab to tab:
+-- the widest tab's for all four (user, 2026-12-28). Measuring fills the tables
+-- only. The tab you look at alone, and once: again when your recipes or skills
+-- change, not at each opening (user, 2026-12-28: all four tabs filled for every
+-- profession at once, and the game stood still a moment). The other tabs' widths
+-- are kept from the last time (RA.db.tabWide), measured only if never yet. While
+-- you play the window only grows.
 local RefreshOnce
-local measured, measuring, widest = false, false, 0
+local widestFor, wide = {}, 0
+local wideGen = 0   -- one more when what the tables hold changes
 local gen, statsFor, statsNow = 0, nil, nil   -- gen: one more at each change of the data
-local function MeasureAll()
-	local keepProf, keepView = RA.db.prof, RA.db.view
+local function Measure(view)
+	local key = wideGen .. "|" .. tostring(RA.db.all) .. "|" .. tostring(ITEM_VIEW[view] and RA.db.future)
+	if widestFor[view] == key then return end
+	widestFor[view] = key
+	local keepView, keepProf, keepItem = RA.db.view, RA.db.prof, RA.db.itemProf
+	RA.db.view = view
 	measuring = true
 	needW = 0
-	local profs = {}
-	for _, id in ipairs(Primaries()) do profs[#profs + 1] = id end
-	for _, id in ipairs(SECONDARY) do profs[#profs + 1] = id end
-	for _, view in ipairs({ "recipes", "zones" }) do
-		RA.db.view = view
+	if ITEM_VIEW[view] then
+		RA.db.itemProf = nil   -- all of its professions
+		pcall(RefreshOnce)
+	else
+		local profs = {}
+		for _, id in ipairs(Primaries()) do profs[#profs + 1] = id end
+		for _, id in ipairs(SECONDARY) do profs[#profs + 1] = id end
 		for _, id in ipairs(profs) do
 			RA.db.prof = id
 			pcall(RefreshOnce)
 		end
 		if view == "zones" then RA.db.prof = nil pcall(RefreshOnce) end
 	end
-	for _, view in ipairs({ "farm", "craft" }) do
-		RA.db.view = view
-		pcall(RefreshOnce)
-	end
+	RA.db.tabWide[view] = needW
 	measuring = false
-	RA.db.prof, RA.db.view = keepProf, keepView
-	widest = needW
+	RA.db.view, RA.db.prof, RA.db.itemProf = keepView, keepProf, keepItem
 end
 
 local perf   -- "/recipes perf": each refresh's time and memory, in the chat
@@ -1819,32 +2437,45 @@ function UI.Refresh()
 end
 function UI.TogglePerf() perf = not perf return perf end
 function UI.RefreshNow()
-	if not measured then
-		measured = true
-		MeasureAll()
+	-- widths kept from when the rows were smaller: measured anew, once
+	if RA.db.tabWideFont ~= 12 then RA.db.tabWide, RA.db.tabWideFont = nil, 12 end
+	RA.db.tabWide = RA.db.tabWide or {}
+	for view in pairs(VIEWS) do
+		if not RA.db.tabWide[view] or view == View() then Measure(view) end
 	end
+	for _, w in pairs(RA.db.tabWide) do wide = math.max(wide, w) end
+	-- the width first, so that the table is filled once
+	Widen(wide)
 	needW = 0
 	RefreshOnce()
-	-- grown or shrunk: once more, everything laid out at the new width
-	if Widen(math.max(needW, widest)) then
+	-- grown: once more, everything laid out at the new width
+	wide = math.max(wide, needW)
+	if Widen(wide) then
 		needW = 0
 		RefreshOnce()
 	end
+	Tall()
 end
-function UI.Remeasure() measured = false end
+function UI.Remeasure() wideGen = wideGen + 1 end
 
 function RefreshOnce()
 	if not (main and main:IsShown()) then return end
 	local opts, none = Options()
+	if measuring then opts.search = nil end   -- the width is that of all
 	local view = View()
 	for k, tab in pairs(main.tabs) do tab:SetOn(k == view) end
 	UI.ListHead(view)
 	main.headBand:SetShown(view == "zones")
+	zoneOpen = RA.db.zonePart
+	if zoneOpen == nil or opts.search and opts.search ~= "" then zoneOpen = "zones" end
 	local boxH = view == "zones" and FillRankBox(RA.db.prof) or 0
 	if view ~= "zones" then main.rankBox:Hide() end
 	main.headBand:ClearAllPoints()
 	main.headBand:SetPoint("TOPLEFT", 10, -TOP - boxH + 1)
-	main.scroll:SetPoint("TOPLEFT", 10, -(view == "zones" and TOP + boxH + 22 or TOP))
+	main.tableTop = view == "zones" and TOP + boxH + (zoneOpen == "zones" and 22 or 0)
+		or TOP - (ITEM_VIEW[view] and TILE_LESS or 0)
+	main.search:SetPoint("TOPLEFT", 15, -SEARCH_TOP + (ITEM_VIEW[view] and TILE_LESS or 0))
+	main.scroll:SetPoint("TOPLEFT", 10, -main.tableTop)
 	-- the tiles count every profession's recipes, learned or not: counted
 	-- again only when the data or the search changed, not on each move
 	local statsKey = gen .. "|" .. (opts.search or "")
@@ -1870,9 +2501,11 @@ function RefreshOnce()
 		end
 	end
 	FillTiles(stats)
+	main.future:SetShown(ITEM_VIEW[view] or false)
+	main.search:SetPoint("RIGHT", -10 - (ITEM_VIEW[view] and main.futureW or 0), 0)
 	if view == "farm" or view == "craft" then
 		if list then list:Hide() end
-		if view == "farm" then FillFarm() else FillCraft() end
+		if view == "farm" then FillFarm() else FillCraft(gen) end
 		return
 	end
 	local prof = RA.db.prof
@@ -1937,15 +2570,45 @@ function UI.ResetPosition()
 	RA.db.pos = nil
 	if main then
 		main:ClearAllPoints()
+		main:SetHeight(MAIN_H)
 		main:SetPoint("CENTER", -LIST_W / 2, 40)
+		main.pinned = nil
+		UI.Refresh()
 	end
+end
+
+-- Auction House Assistant's word on the median (AuctionHouseAssistant_ScanState).
+function UI.ScanText()
+	if not AuctionHouseAssistant_ScanState then return "" end
+	local ok, what, value, all = pcall(AuctionHouseAssistant_ScanState)
+	local text = ok and what and L.SCAN[what]
+	if not text then return "" end
+	if what == "closed" then return text end
+	if what == "searching" then return text:format(value, all) end
+	if what == "reading" then return text:format(math.floor((value or 0) * 100)) end
+	if what == "kept" then return text:format(date("%d %b %H:%M", value)) end
+	value = math.floor(value or 0)
+	return text:format(("%d:%02d"):format(math.floor(value / 60), value % 60))
 end
 
 -- ------------------------------------------------------------ building
 local function Build()
-	main = Window("RecipeAssistantFrame", MAIN_W, MAIN_H, true)
+	main = Window("RecipeAssistantFrame", MAIN_W, MAIN_H, ICON)
 	main.titleText:SetText(RA.TITLE)
 	Movable(main)
+	-- held by its top left corner: it grows down
+	function main:Pin()
+		local x, y = self:GetLeft(), self:GetTop()
+		if not (x and y) then return end
+		self:ClearAllPoints()
+		self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+		self.pinned = true
+		return x, y
+	end
+	main:HookScript("OnDragStop", function(self)
+		local x, y = self:Pin()
+		if x then RA.db.pos = { "TOPLEFT", "BOTTOMLEFT", x, y } end
+	end)
 	local pos = RA.db.pos
 	if type(pos) == "table" then main:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
 	else main:SetPoint("CENTER", -LIST_W / 2, 40) end
@@ -1956,7 +2619,7 @@ local function Build()
 	-- yellow one)
 	local gear = CreateFrame("Button", nil, main)
 	gear:SetSize(16, 16)
-	gear:SetPoint("TOPRIGHT", -13, -31)
+	gear:SetPoint("RIGHT", main.CloseButton, "LEFT", -4, 0)
 	local gi = gear:CreateTexture(nil, "ARTWORK")
 	gi:SetAllPoints(gear)
 	if not (gi.SetAtlas and pcall(gi.SetAtlas, gi, "OptionsIcon-Brown", false)) then
@@ -1972,26 +2635,57 @@ local function Build()
 	end)
 	gear:SetScript("OnLeave", function() gi:SetAlpha(0.8) GameTooltip:Hide() end)
 
+	-- Farm and Craft: how old the median is, or how far the request for it is
+	-- (user, 2026-12-28)
+	local state = Font(main, "GameFontHighlight", unpack(Look.GREY))
+	state:SetPoint("RIGHT", gear, "LEFT", -10, 0)
+	main.state = state
+	local shownFor = 1
+	main:HookScript("OnUpdate", function(_, elapsed)
+		shownFor = shownFor + elapsed
+		if shownFor < 0.5 then return end
+		shownFor = 0
+		state:SetText(ITEM_VIEW[View()] and UI.ScanText() or "")
+	end)
+
 	-- no subtitle, no boxes here: the boxes are on the Options page, and
 	-- they ran into the tabs (user, 2026-12-13)
 
 	local ok, search = pcall(CreateFrame, "EditBox", nil, main, "SearchBoxTemplate")
 	if not ok then search = CreateFrame("EditBox", nil, main, "InputBoxTemplate") end
 	search:SetHeight(20)
-	search:SetPoint("TOPLEFT", 20, -112)
-	search:SetPoint("RIGHT", -16, 0)
+	search:SetPoint("TOPLEFT", 15, -SEARCH_TOP)
+	search:SetPoint("RIGHT", -10, 0)
+	-- a dark field in a thin frame in place of the game's
+	for _, side in ipairs({ "Left", "Middle", "Right" }) do
+		if type(search[side]) == "table" then search[side]:SetAlpha(0) end
+	end
+	for i, c in ipairs({ MID, Look.WELL }) do   -- the frame's colour, the dark over it
+		local t = search:CreateTexture(nil, "BACKGROUND", nil, i - 9)
+		t:SetPoint("TOPLEFT", i - 6, 1 - i)
+		t:SetPoint("BOTTOMRIGHT", 1 - i, i - 1)
+		t:SetColorTexture(c[1], c[2], c[3], 1)
+	end
 	search:SetAutoFocus(false)
 	search:HookScript("OnTextChanged", function() UI.Refresh() end)
 	search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 	main.search = search
 
 	-- the zones table's heads, on their band: click to sort
-	local band = CreateFrame("Frame", nil, main)
-	band:SetSize(MAIN_W - 40, 20)
+	-- a second one for its right half (FillTable)
+	local function HeadBand(parent)
+		local band = CreateFrame("Frame", nil, parent)
+		band:SetSize(MAIN_W - 40, 20)
+		local bandBg = band:CreateTexture(nil, "BACKGROUND")
+		bandBg:SetAllPoints()
+		bandBg:SetColorTexture(unpack(HEAD_BG))
+		band.head, band.heads = true, {}
+		return band
+	end
+	local band = HeadBand(main)
 	band:SetPoint("TOPLEFT", 10, -TOP + 1)
-	local bandBg = band:CreateTexture(nil, "BACKGROUND")
-	bandBg:SetAllPoints()
-	bandBg:SetColorTexture(unpack(HEAD_BG))
+	band.second = HeadBand(band)
+	band.second:Hide()
 	main.headBand = band
 	-- the ranks over the zones table (FillRankBox)
 	local rankBox = CreateFrame("Frame", nil, main)
@@ -2000,77 +2694,76 @@ local function Build()
 	rankBox.content, rankBox.rows = rankBox, {}
 	rankBox:Hide()
 	main.rankBox = rankBox
-	main.heads = {}
-	for _, col in ipairs(COLUMNS) do
-		local head = CreateFrame("Button", nil, band)
-		head:SetHeight(20)
-		local fs = Font(head, "GameFontNormal")
-		fs:SetPoint("LEFT", PAD, 0)
-		fs:SetText(col.title)
-		head.fs = fs
-		main.heads[col.key] = head
-		local hl = head:CreateTexture(nil, "HIGHLIGHT")
-		hl:SetAllPoints()
-		hl:SetColorTexture(1, 1, 1, 0.08)
-		head:SetScript("OnClick", function()
-			local s = sortBy
-			if s.key == col.key then s.desc = not s.desc
-			else s.key, s.desc = col.key, (col.key ~= "zone" and col.key ~= "dist" and col.key ~= "level") end
-			UI.Refresh()
-		end)
-		head:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_TOP")
-			GameTooltip:SetText(col.title, 1, 0.82, 0)
-			if col.tip then GameTooltip:AddLine(col.tip, 1, 1, 1, true) end
-			GameTooltip:AddLine(L.SORT_TIP, 0.5, 0.8, 1, true)
-			GameTooltip:Show()
-		end)
-		head:SetScript("OnLeave", GameTooltip_Hide)
+	for _, on in ipairs({ band, band.second }) do
+		for _, col in ipairs(COLUMNS) do
+			local head = CreateFrame("Button", nil, on)
+			head:SetHeight(20)
+			local fs = Look.Big(Font(head, "GameFontNormal", unpack(Look.GOLD)))
+			fs:SetPoint("LEFT", PAD, 0)
+			fs:SetText(col.title)
+			head.fs = fs
+			on.heads[col.key] = head
+			local hl = head:CreateTexture(nil, "HIGHLIGHT")
+			hl:SetAllPoints()
+			hl:SetColorTexture(0.35, 0.75, 0.85, 0.10)
+			head:SetScript("OnClick", function()
+				local s = sortBy
+				if s.key == col.key then s.desc = not s.desc
+				else s.key, s.desc = col.key, (col.key ~= "zone" and col.key ~= "dist" and col.key ~= "level") end
+				UI.Refresh()
+			end)
+			head:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_TOP")
+				GameTooltip:SetText(col.title, 1, 0.82, 0)
+				if col.tip then GameTooltip:AddLine(col.tip, 1, 1, 1, true) end
+				GameTooltip:AddLine(L.SORT_TIP, 0.5, 0.8, 1, true)
+				GameTooltip:Show()
+			end)
+			head:SetScript("OnLeave", GameTooltip_Hide)
+		end
 	end
 
-	-- the tabs: the game's own red buttons, the chosen one held down, in the
-	-- middle (user, 2026-12-13: the same as Quest Assistant's Zones,
-	-- Dungeons, in the game's style, centred).
-	-- In two pairs (user, 2026-12-20: easy to mix up): "Learn" before
-	-- Recipes, Zones (which recipes, where to buy them), "Earn" before Farm,
-	-- Craft (what is worth gathering or making for gold), a line between.
+	-- the tabs: buttons as the tiles under them, the chosen one with a gold
+	-- edge, from edge to edge as the tiles (user, 2026-12-28: no empty sides).
+	-- In two pairs (user, 2026-12-20: easy to mix up): Recipes, Zones (which
+	-- recipes, where to buy them) and Farm, Craft (what is worth gathering or
+	-- making for gold). Each pair under its caption, with a line over the pair
+	-- (user, 2026-12-28: beside the tabs nobody knew what the words were);
+	-- small and grey, not to be taken for buttons.
 	main.tabs = {}
-	local TAB_W, TAB_H = 84, 22
-	local GROUP_GAP, CAP_GAP = 24, 6
+	local TAB_H, GROUP_GAP, TAB_GAP = 24, 20, 4
 	local GROUPS = {
 		{ L.TABS_LEARN, { { "recipes", L.TAB_RECIPES }, { "zones", L.TAB_ZONES } } },
 		{ L.TABS_EARN, { { "farm", L.TAB_FARM }, { "craft", L.TAB_CRAFT } } },
 	}
-	local caps, tabsW = {}, 0
-	for gi, g in ipairs(GROUPS) do
-		local cap = Font(main, "GameFontNormal")
-		cap:SetText(g[1])
-		caps[gi] = cap
-		tabsW = tabsW + (gi > 1 and GROUP_GAP or 0) + math.ceil(cap:GetStringWidth()) + CAP_GAP
-			+ #g[2] * TAB_W + (#g[2] - 1) * 2
-	end
-	local x = -math.floor(tabsW / 2)
-	for gi, g in ipairs(GROUPS) do
-		if gi > 1 then
+	for _, g in ipairs(GROUPS) do
+		g.cap = Font(main, "GameFontHighlightSmall", unpack(Look.GREY))
+		g.cap:SetText(g[1])
+		g.lines = {}
+		for i = 1, 2 do
 			local line = main:CreateTexture(nil, "ARTWORK")
-			line:SetColorTexture(1, 0.82, 0, 0.35)
-			line:SetSize(1, TAB_H)
-			line:SetPoint("TOPLEFT", main, "TOP", x + math.floor(GROUP_GAP / 2), -28)
-			x = x + GROUP_GAP
+			line:SetColorTexture(unpack(Look.DIM))
+			line:SetHeight(1)
+			g.lines[i] = line
 		end
-		local cap = caps[gi]
-		cap:SetPoint("LEFT", main, "TOP", x, -28 - TAB_H / 2)
-		x = x + math.ceil(cap:GetStringWidth()) + CAP_GAP
-		for ti, t in ipairs(g[2]) do
-			local tab = CreateFrame("Button", nil, main, "UIPanelButtonTemplate")
-			tab:SetSize(TAB_W, TAB_H)
-			tab:SetText(t[2])
-			tab:SetPoint("TOPLEFT", main, "TOP", x, -28)
-			x = x + TAB_W + (ti < #g[2] and 2 or 0)
-			local fs = tab:GetFontString()
+		for _, t in ipairs(g[2]) do
+			local tab = CreateFrame("Button", nil, main)
+			tab:SetHeight(TAB_H)
+			local fs = Look.Big(Font(tab, "GameFontNormal"))
+			fs:SetPoint("CENTER")
+			Look.Font(fs)
+			fs:SetText(t[2])
+			local bg = tab:CreateTexture(nil, "BACKGROUND")
+			bg:SetAllPoints()
+			bg:SetColorTexture(unpack(Look.BUTTON))
+			local Edge = Look.Edge(tab, 0, MID)
+			local hl = tab:CreateTexture(nil, "HIGHLIGHT")
+			hl:SetAllPoints()
+			hl:SetColorTexture(0.35, 0.75, 0.85, 0.15)
 			function tab.SetOn(_, on)
-				tab:SetButtonState(on and "PUSHED" or "NORMAL", on)
-				if fs then fs:SetTextColor(1, on and 1 or 0.82, on and 1 or 0) end
+				fs:SetTextColor(unpack(on and Look.GOLD or Look.WHITE))
+				bg:SetColorTexture(unpack(on and Look.PICKED or Look.BUTTON))
+				Edge(on and Look.GOLD or MID)
 			end
 			tab:SetScript("OnClick", function()
 				Unchoose()
@@ -2080,6 +2773,47 @@ local function Build()
 			main.tabs[t[1]] = tab
 		end
 	end
+	-- laid out at the window's width, again when it changes (Widen)
+	function main.LayTabs()
+		local half = math.floor((innerW + 20 - GROUP_GAP) / 2)
+		for gi, g in ipairs(GROUPS) do
+			local left = 10 + (gi - 1) * (half + GROUP_GAP)
+			g.cap:ClearAllPoints()
+			g.cap:SetPoint("CENTER", main, "TOPLEFT", left + math.floor(half / 2), -CAPS_Y)
+			for _, line in ipairs(g.lines) do line:ClearAllPoints() end
+			g.lines[1]:SetPoint("LEFT", main, "TOPLEFT", left, -CAPS_Y)
+			g.lines[1]:SetPoint("RIGHT", g.cap, "LEFT", -8, 0)
+			g.lines[2]:SetPoint("LEFT", g.cap, "RIGHT", 8, 0)
+			g.lines[2]:SetPoint("RIGHT", main, "TOPLEFT", left + half, -CAPS_Y)
+			local w = math.floor((half - TAB_GAP * (#g[2] - 1)) / #g[2])
+			for ti, t in ipairs(g[2]) do
+				local tab = main.tabs[t[1]]
+				tab:ClearAllPoints()
+				tab:SetPoint("TOPLEFT", left + (ti - 1) * (w + TAB_GAP), -TABS_TOP)
+				tab:SetWidth(w)
+			end
+		end
+	end
+	main.LayTabs()
+
+	-- right of the search, in Farm and Craft alone: the recipes not learned yet
+	-- too (user, 2026-12-28: what they will bring)
+	local TICK = 14
+	local future = Look.Check(main, TICK)
+	local word = Font(future, "GameFontNormal", unpack(Look.GOLD))
+	word:SetPoint("LEFT", future, "RIGHT", 6, 0)
+	word:SetText(L.FUTURE)
+	local wordW = math.ceil(word:GetStringWidth())
+	future:SetPoint("LEFT", search, "RIGHT", 14, 0)
+	future:SetHitRectInsets(-4, -6 - wordW, -5, -5)
+	future:SetChecked(RA.db.future)
+	future:SetScript("OnClick", function(self)
+		RA.db.future = self:GetChecked() and true or nil
+		Unchoose()
+		UI.Refresh()
+	end)
+	main.future = future
+	main.futureW = 14 + TICK + 6 + wordW + 4   -- what the search gives up for it
 
 	ScrollArea(main, TOP + 22, 12)
 	main.pools = { zones = main.rows, recipes = {}, farm = {}, craft = {} }
@@ -2089,27 +2823,29 @@ local function Build()
 	empty:Hide()
 	main.empty = empty
 
-	list = Window("RecipeAssistantList", LIST_W, MAIN_H, false)
-	list:SetPoint("TOPLEFT", main, "TOPRIGHT", -2, 0)
+	list = Window("RecipeAssistantList", LIST_W, MAIN_H)
+	list:SetPoint("TOPLEFT", main, "TOPRIGHT", 3, 0)
 	list:SetFrameStrata("HIGH")
 	list:EnableMouse(true)
 	local lh = CreateFrame("Frame", nil, list)
 	lh:SetSize(LIST_W - 40, LIST_HEAD)
-	lh:SetPoint("TOPLEFT", 10, -28)
+	lh:SetPoint("TOPLEFT", 10, -LIST_TOP)
 	local lhBg = lh:CreateTexture(nil, "BACKGROUND")
 	lhBg:SetAllPoints()
 	lhBg:SetColorTexture(unpack(HEAD_BG))
 	lh.cells = {}
 	list.headBand = lh
-	ScrollArea(list, 28 + LIST_HEAD, 12)
-	if list.CloseButton then list.CloseButton:SetScript("OnClick", Unchoose) end
+	ScrollArea(list, LIST_TOP + LIST_HEAD, 12)
+	list.CloseButton:SetScript("OnClick", Unchoose)
 
-	main:SetScript("OnShow", function()
-		measured = false
+	main:HookScript("OnShow", function()
 		Unchoose()
 		UI.Refresh()
 	end)
-	main:SetScript("OnHide", function() if list then list:Hide() end end)
+	main:SetScript("OnHide", function()
+		if list then list:Hide() end
+		PopHide()
+	end)
 
 	-- the distances as they were when opened: nothing counted anew by itself;
 	-- opened again, they are again (user, 2026-12-13)
@@ -2122,18 +2858,22 @@ function UI.Toggle()
 end
 
 -- the data changed (skills, recipes, zone): again, a moment later
-local pending
+local pending, wider
 RA.OnChange(function(event)
 	-- an item's data come: the open window left as drawn; it is there when
 	-- the window opens next (user, 2026-12-13: "show once, then hang still")
 	if event == "GET_ITEM_INFO_RECEIVED" then return end
+	-- another zone changes the distances, not the widths
+	if event ~= "ZONE_CHANGED_NEW_AREA" then wider = true end
 	if pending then return end
 	pending = true
 	C_Timer.After(0.3, function()
 		pending = nil
-		measured = false
+		if wider then UI.Remeasure() end
+		wider = nil
 		gen = gen + 1
 		UI.Refresh()
+		if used and used:IsShown() then FillUsed() end
 		if ns.Pins then ns.Pins.Refresh() end
 	end)
 end)
@@ -2142,6 +2882,13 @@ function UI.IsShown() return main and main:IsShown() or false end
 
 -- The key binding (Bindings.xml) calls this.
 function RecipeAssistant_Toggle() UI.Toggle() end
+
+-- Auction House Assistant has new prices.
+function RecipeAssistant_PricesChanged()
+	UI.Remeasure()
+	UI.Refresh()
+	if ns.SaleAgain then ns.SaleAgain() end
+end
 
 -- "/recipes" or "/professions": the window; "/recipes options": the Options page.
 SLASH_RECIPEASSISTANT1 = "/recipes"

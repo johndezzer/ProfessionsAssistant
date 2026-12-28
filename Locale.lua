@@ -22,7 +22,6 @@ local L = {
 	COL_TIP_KNOWN = "Recipes you know already.",
 	COL_TIP_DIST = "To the nearest of them, in a straight line (another continent: its name).",
 	HERE = "you are here",
-	PROF_SKILL = "Your skill %d / %d",
 	PROF_NONE = "Not learned",
 	LIST_COL_NAME = "NPC, recipe",
 	LIST_COL_SKILL = "Skill",
@@ -38,9 +37,12 @@ local L = {
 	RHEAD_RECIPE_N = "Recipe (%d)",
 	RCOL_UPTO = "Up to",
 	RCOL_FROM = "From",
+	RCOL_WHO = "NPC",
 	RCOL_COST = "Cost",
 	RHEAD_DROP = "Drop (%d)",
 	RHEAD_QUEST = "Quest (%d)",
+	CHEAD_LEARNED = "Learned (%d)",   -- Craft's own two parts
+	CHEAD_OTHER = "Other (%d)",       -- from none of the above: a chest, a reputation
 	RCOL_LEVEL = "Level",
 	RCOL_MOBS = "Mobs",
 	RCOL_CHANCE = "Chance",
@@ -59,8 +61,8 @@ local L = {
 	TAB_FARM = "Farm",
 	TAB_CRAFT = "Craft",
 	-- the two pairs of tabs (user, 2026-12-20)
-	TABS_LEARN = "Learn",
-	TABS_EARN = "Earn",
+	TABS_LEARN = "Learn recipes",
+	TABS_EARN = "Earn gold",
 	TAB_SELL = "Sell",
 	FCOL_REAGENT = "Reagent",
 	FCOL_CHANCE = "Chance",
@@ -69,23 +71,45 @@ local L = {
 	FCOL_MOBS = "Mobs",
 	FCOL_ITEM = "Item",
 	MAP_TAB = "The zone's drops",   -- beside Quest Assistant's "The zone's quests"
+	-- the button above the map (user, 2026-12-28)
+	MAP_FILTER = "Where recipes come from",
+	MAP_SHORT = "Professions",   -- on the button, where its whole name has no room
+	MAP_PRIMARY = "Primary Professions",
+	MAP_SECONDARY = "Secondary Professions",
+	MAP_OTHERS = "Not Yours",
+	MAP_SHOW = "Show",
+	MAP_VENDORS = "Vendors",
+	MAP_TRAINERS = "Trainers",
+	MAP_QUESTS = "Quests",
+	MAP_DROPS = "Drops",
+	MAP_ALSO = "Also in %s",
 	MAP_PART_PROF = "Profession drops",
 	MAP_PART_OTHER = "Other drops",
-	CCOL_COST = "Make",
-	CCOL_SALE = "Sell",
+	FUTURE = "Unlearned",     -- the tick beside Farm and Craft (user, 2026-12-28)
+	CCOL_COST = "To craft",
+	CCOL_LOW = "Lowest price",
+	CCOL_MEDIAN = "Median price",
+	CCOL_QTY = "Quantity",
+	-- what goes on with the median, in the window's head
+	SCAN = { searching = "Median: %d / %d", reading = "Median: reading %d%%", asking = "Median: asking the auction house, %s", kept = "Median: %s",
+		wait = "Median: next request in %s", closed = "Median: open the auction house" },
 	CCOL_PROFIT = "Profit",
 	SCOL_TOTAL = "Total",
 	-- where a recipe comes from, in the profession window
 	FROM_KINDS = { vendor = "Vendor", trainer = "Trainer", quest = "Quest", drop = "Drop", fishing = "Fishing",
 		container = "Container", world_object = "World object", pickpocket = "Pickpocketing", crafted = "Crafted",
 		start = "Comes with the profession", unknown = "Unknown" },
-	LAST_SCAN = "Last scan",   -- under the name in the profession window
+	SALE = "Sale",   -- under the reagents in the profession window
+	LOWEST = "lowest",
+	LAST_SCAN = "Last scan: %s",   -- over the reagents there: the auction house's
+	MEDIAN = "median",
 	SCOL_HAVE = "Have",
 	LOADING = "Loading drops...",
 	EVENT_WINTER_VEIL = "Winter Veil",
 	SUBTITLE_RECIPES = "Recipes you can learn, from the lowest skill up",
 	RCOL_RECIPE = "Recipe",
 	RCOL_SKILL = "Skill",
+	RCOL_PROF = "Profession",
 	RCOL_VENDORS = "NPCs",
 	RCOL_NEAREST = "Nearest",
 	RCOL_NEAREST_ZONE = "Nearest zone",
@@ -96,21 +120,16 @@ local L = {
 	RECIPE_CLICK = "Click: who sells or teaches it, beside.",
 	TILE_ALL = "All",
 	TILE_ALL_TIP = "Every profession in the list.",
-	TILE_NOW = "%d recipes you can learn now",
-	TILE_NOW_1 = "1 recipe you can learn now",
-	TILE_LATER = "%d recipes for later (need more skill, a level or reputation)",
-	TILE_LATER_1 = "1 recipe for later (needs more skill, a level or reputation)",
+	TIP_NOW = "Learn now",
+	TIP_LATER = "Learn later",
 	TILE_NONE = "No vendor or trainer has one.",
 	TILE_CLICK = "Click: only this profession.",
-	RANK_NEXT = "Next rank: %s, up to %d",
-	RANK_CAPPED = "Your skill is at its cap: learn the next rank.",
-	RANK_NEEDS = "Needs %s %d and level %d.",
-	RANK_NEEDS_SKILL = "Needs %s %d.",
-	RANK_NEEDS_LEVEL = "Needs level %d.",
+	RANK_NEXT = "Next rank",
 	RANK_VENDOR = "Book",
 	RANK_TRAINER = "Trainer",
 	RANK_QUEST = "Quest",
-	RANK_QUEST_FROM = "Quest \"%s\"",
+	RANK_QUEST_FROM = "Quest: %s",
+	RANK_BOOK_FROM = "Book: %s",
 	RANK_CLICK = "Click: a waypoint there and the map.",
 	TILE_CLICK_ALL = "Click: every profession again.",
 	NOTHING = "No vendor or trainer has a recipe for this choice.",
@@ -158,10 +177,26 @@ local L = {
 	FILTER_ORANGE = "Orange",
 	FILTER_YELLOW = "Yellow",
 	FILTER_GREEN = "Green",
-	FILTER_RED = "Red",       -- not learned yet
+	FILTER_RED = "Unlearned", -- the red ones, in the game's own word (user, 2026-12-28)
 	FILTER_SKILL = "Skill",   -- its other submenus
+	FILTER_NEXT = "Next (%d-%d)", -- under Flat list: the step of 50 your skill is in
 	FILTER_PRICE = "Price",
+	-- the section on top of the list, and its tick in the menu (user, 2026-12-28)
+	RECOMMENDED = "Recommended",
+	LIST_LEVEL = "Level",     -- the ticks over the list (user, 2026-12-28); the other one: FILTER_PRICE
+	CRAFT_KEY = "Key",        -- beside Enchant, no key set (user, 2026-12-28)
+	CRAFT_KEY_NONE = "No key",
+	CRAFT_KEY_IS = "Key: %s",
+	CRAFT_KEY_DOES = "Presses the button on the right, then Yes.",
+	CRAFT_KEY_SET = "Click, then press a key.",
+	CRAFT_KEY_CHANGE = "Click: another key. Right click: none.",
+	LIST_NAME = "Name",       -- between them: a click on a word sorts by its column
 	LIST_PRICES = { cost = "Craft cost", vendor = "Vendor profit", auction = "Auction profit" },
+	-- where an item goes, how it is made (Ctrl-click on it)
+	USED_IN = "Used in",
+	USED_LEVEL = "Level",
+	USED_QTY = "Qty",
+	USED_PRICE = "Price",
 	SORT_TIP = "Click: sort by this column (again: the other way round).",
 }
 

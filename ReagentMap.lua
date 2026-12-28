@@ -12,6 +12,7 @@ ns.ReagentMap = M
 
 local TEMPLATE = "RecipeAssistantReagentPinTemplate"
 local AREA = "RecipeAssistantReagentAreaTemplate"
+local TARGET = "RecipeAssistantTargetPinTemplate"
 local MAX_PER_MAP = 200   -- dots on one zone's map
 local COLOR = { vendor = { 1, 0.82, 0 }, gather = { 0.3, 1, 0.3 }, drop = { 1, 0.3, 0.3 } }
 local T = {
@@ -24,6 +25,8 @@ local mark   -- { item, kind, title, dots = { { map, x, y, name, levels } } }
 -- the map list's row under the mouse: its dots while it is there, over the
 -- marked ones (user, 2026-12-14: "hover shows them while held")
 local peek   -- { kind, title, dots }
+-- the one place a click in a window chose: { map, x, y, set, fresh }
+local target
 
 RecipeAssistantReagentPinMixin = CreateFromMixins and MapCanvasPinMixin and CreateFromMixins(MapCanvasPinMixin) or {}
 
@@ -32,7 +35,10 @@ function RecipeAssistantReagentPinMixin:OnLoad()
 	if self.SetScalingLimits then self:SetScalingLimits(1, 1.0, 1.25) end
 end
 
-function RecipeAssistantReagentPinMixin:OnAcquired(dot, kind, title)
+-- still: only to be looked at while the mouse is on something else, takes none
+function RecipeAssistantReagentPinMixin:OnAcquired(dot, kind, title, still)
+	self:SetMouseClickEnabled(not still)
+	self:SetMouseMotionEnabled(not still)
 	self.dot = dot
 	self.title = title
 	self:SetPosition(dot[2] / 100, dot[3] / 100)
@@ -65,7 +71,7 @@ local function Click(pin, button)
 		M.Clear()
 	elseif button == "LeftButton" and pin.dot then
 		local d = pin.dot
-		RA.Waypoint(d[1], d[2], d[3], d[4])
+		RA.Waypoint(d[1], d[2], d[3], d[4], true)
 	end
 end
 
@@ -90,6 +96,32 @@ function RecipeAssistantReagentAreaMixin:OnAcquired(area)
 	local canvas = self:GetMap():GetCanvas()
 	self:SetSize(canvas:GetWidth() * area.r * 2 / 100, canvas:GetHeight() * area.r * 2 / 100)
 	self.Area:SetVertexColor(1, 0.2, 0.2, 0.32)
+end
+
+-- Under the game's waypoint marker, which is hard to find on a map (user,
+-- 2026-12-28): a red disc with a white rim, blinking the first seconds.
+RecipeAssistantTargetPinMixin = CreateFromMixins and MapCanvasPinMixin and CreateFromMixins(MapCanvasPinMixin) or {}
+
+local BLINK = 5   -- seconds
+function RecipeAssistantTargetPinMixin:OnLoad()
+	if self.UseFrameLevelType then pcall(self.UseFrameLevelType, self, "PIN_FRAME_LEVEL_AREA_POI") end
+	if self.SetScalingLimits then self:SetScalingLimits(1, 1.0, 1.2) end
+	self:EnableMouse(false)
+	self.Rim:SetVertexColor(1, 1, 1, 0.95)
+	self.Disc:SetVertexColor(0.9, 0.05, 0.05, 0.95)
+end
+
+function RecipeAssistantTargetPinMixin:OnAcquired(t)
+	self:SetPosition(t.x / 100, t.y / 100)
+	self.Blink:Stop()
+	self:SetAlpha(1)
+	local left = t.fresh + BLINK - GetTime()
+	if left > 0 then
+		self.Blink:Play()
+		C_Timer.After(left, function()
+			if target == t then self.Blink:Stop() end
+		end)
+	end
 end
 
 -- Spawns that stand close (within NEAR, in map percent) are one camp:
@@ -145,6 +177,7 @@ if provider then
 	function provider:RemoveAllData()
 		self:GetMap():RemoveAllPinsByTemplate(TEMPLATE)
 		self:GetMap():RemoveAllPinsByTemplate(AREA)
+		self:GetMap():RemoveAllPinsByTemplate(TARGET)
 	end
 
 	-- the game's waypoint marker off a map that has our dots: the arrow stays
@@ -164,9 +197,10 @@ if provider then
 		self:RemoveAllData()
 		local map = self:GetMap()
 		local mapID = map:GetMapID()
+		if target and target.map == mapID then map:AcquirePin(TARGET, target) end
 		if peek then
 			for _, d in ipairs(peek.dots) do
-				if d[1] == mapID then map:AcquirePin(TEMPLATE, d, peek.kind, peek.title) end
+				if d[1] == mapID then map:AcquirePin(TEMPLATE, d, peek.kind, peek.title, true) end
 			end
 		end
 		if not mark then return end
@@ -262,6 +296,39 @@ function M.Clear(list)
 	Refresh()
 end
 
+-- A place chosen by a click: marked, and the dots of what was marked before go,
+-- as they kept the game's marker off the map (user, 2026-12-28: an old dot was
+-- taken for the vendor). set: the game's waypoint is there; the mark goes with
+-- it. Without one it stays until another is chosen.
+function M.Target(map, x, y, set)
+	target = { map = map, x = x, y = y, set = set, fresh = GetTime() }
+	if mark then
+		mark = nil
+		if M.OnReplace then M.OnReplace() end
+		if WorldMapFrame and WorldMapFrame.EnumeratePinsByTemplate then
+			local next_, state, start = WorldMapFrame:EnumeratePinsByTemplate("WaypointLocationPinTemplate")
+			if type(next_) == "function" then
+				for pin in next_, state, start do pin:Show() end
+			end
+		end
+	end
+	Refresh()
+end
+
+do
+	local ev = CreateFrame("Frame")
+	pcall(ev.RegisterEvent, ev, "USER_WAYPOINT_UPDATED")
+	ev:SetScript("OnEvent", function()
+		if not (target and target.set and C_Map.GetUserWaypoint) then return end
+		local now = C_Map.GetUserWaypoint()
+		local at = now and now.position
+		if at and now.uiMapID == target.map and math.abs(at.x * 100 - target.x) < 0.1
+			and math.abs(at.y * 100 - target.y) < 0.1 then return end
+		target = nil
+		Refresh()
+	end)
+end
+
 -- dots for as long as the mouse is on a row; Unpeek takes them away
 function M.Peek(title, kind, dots)
 	peek = { kind = kind, title = title, dots = dots }
@@ -294,6 +361,7 @@ local function NoPassInCombat(mixin)
 end
 NoPassInCombat(RecipeAssistantReagentPinMixin)
 NoPassInCombat(RecipeAssistantReagentAreaMixin)
+NoPassInCombat(RecipeAssistantTargetPinMixin)
 C_Timer.After(0, function()
 	NoPassInCombat(RecipeAssistantPinMixin)
 	NoPassInCombat(RecipeAssistantFarmPinMixin)

@@ -15,6 +15,30 @@
 			<OnLoad method="OnLoad"/>
 		</Scripts>
 	</Frame>
+	<!-- The place a click chose, under the game's waypoint marker. No mouse: the
+	     marker over it takes it. -->
+	<Frame name="RecipeAssistantTargetPinTemplate" mixin="RecipeAssistantTargetPinMixin" virtual="true">
+		<Size x="46" y="46"/>
+		<Layers>
+			<Layer level="BACKGROUND">
+				<Texture parentKey="Rim" file="Interface\CHARACTERFRAME\TempPortraitAlphaMask" setAllPoints="true"/>
+			</Layer>
+			<Layer level="BORDER">
+				<Texture parentKey="Disc" file="Interface\CHARACTERFRAME\TempPortraitAlphaMask">
+					<Size x="40" y="40"/>
+					<Anchors><Anchor point="CENTER"/></Anchors>
+				</Texture>
+			</Layer>
+		</Layers>
+		<Animations>
+			<AnimationGroup parentKey="Blink" looping="BOUNCE">
+				<Alpha fromAlpha="1" toAlpha="0.25" duration="0.4"/>
+			</AnimationGroup>
+		</Animations>
+		<Scripts>
+			<OnLoad method="OnLoad"/>
+		</Scripts>
+	</Frame>
 	<!-- A camp of mobs: a soft patch under its dot. No mouse: the dot takes it. -->
 	<Frame name="RecipeAssistantReagentAreaTemplate" mixin="RecipeAssistantReagentAreaMixin" virtual="true">
 		<Size x="32" y="32"/>

@@ -519,7 +519,8 @@ end
 
 -- ------------------------------------------------------------ the zone list
 -- opts: all (every profession), hideKnown, search (lowercase text), prof
--- (one profession only).
+-- (one profession only), on (fn(prof): that one or not), from ("vendors" or
+-- "trainers": only what those have).
 -- Zones: { map, name, here, yards, vendors = { { name, area, map, x, y,
 -- yards, recipes = { { spell, recipe, prof, name, status } } } }, count }.
 function RA.BuildZones(opts)
@@ -539,7 +540,7 @@ function RA.BuildZones(opts)
 		local e = bySpell[spell]
 		local recipe = e.recipe
 		if recipe.rank then return false end   -- a rank (Expert...) is no recipe: RA.NextRank
-		if opts.prof and e.prof ~= opts.prof then return false end
+		if opts.prof and e.prof ~= opts.prof or opts.on and not opts.on(e.prof) then return false end
 		if recipe.faction and recipe.faction ~= faction then return false end
 		local status = RecipeStatus(recipe, e.prof, skillsNow, knownRank[e.prof])
 		if status == "other" and not opts.all or status == "known" and opts.hideKnown then return false end
@@ -549,7 +550,17 @@ function RA.BuildZones(opts)
 			and not RA.ProfessionName(e.prof):lower():find(search, 1, true) then return false end
 		return { spell = spell, recipe = recipe, prof = e.prof, name = name, status = status }
 	end
+	-- Sold (or taught) there: one of Questie's is a vendor.
+	local function Gives(spell, index)
+		if not opts.from then return true end
+		if type(index) == "string" then return opts.from == "vendors" end
+		for _, i in ipairs(((ns.RecipeSources or {})[spell] or {})[opts.from] or {}) do
+			if i == index then return true end
+		end
+		return false
+	end
 	local entries = {}
+	local stands = {}   -- an NPC on a map -> its vendor
 	for index, spells in pairs(vendorsOf) do
 		local src = sources[index] or extraSources[index]
 		if src and (src.side == nil or src.side == faction) then
@@ -560,7 +571,7 @@ function RA.BuildZones(opts)
 					entry = ListEntry(spell)
 					entries[spell] = entry
 				end
-				if entry then recipes[#recipes + 1] = entry end
+				if entry and Gives(spell, index) then recipes[#recipes + 1] = entry end
 			end
 			if #recipes > 0 then
 				local name = RA.SourceName(src)
@@ -576,9 +587,29 @@ function RA.BuildZones(opts)
 							byMap[zmap] = zone
 							zones[#zones + 1] = zone
 						end
-						zone.vendors[#zone.vendors + 1] = { name = name, area = AreaName(place.area), map = place.map,
-							x = x, y = y, yards = yards, recipes = recipes }
-						zone.count = zone.count + #recipes
+						-- one NPC, some of its recipes ours, some Questie's: one
+						-- vendor (user, 2026-12-28: Lilly stood there twice)
+						local key = src.kind == "npc" and src.id and src.id .. ":" .. place.map
+						local v = key and stands[key]
+						if v and v.index ~= index then
+							local all, have = {}, {}   -- a new list: an NPC's places share theirs
+							for _, list in ipairs({ v.recipes, recipes }) do
+								for _, r in ipairs(list) do
+									if not have[r.spell] then
+										have[r.spell] = true
+										all[#all + 1] = r
+									end
+								end
+							end
+							zone.count = zone.count + #all - #v.recipes
+							v.recipes = all
+						else
+							v = { name = name, area = AreaName(place.area), map = place.map,
+								x = x, y = y, yards = yards, recipes = recipes, index = index }
+							zone.vendors[#zone.vendors + 1] = v
+							zone.count = zone.count + #recipes
+							if key then stands[key] = v end
+						end
 						if yards and (not zone.yards or yards < zone.yards) then zone.yards = yards end
 					end
 				end
@@ -624,12 +655,21 @@ function RA.BuildZones(opts)
 end
 
 -- The status as a line, and its colour.
+function RA.Status(recipe, prof) return RecipeStatus(recipe, prof, RA.Skills()) end
 RA.STATUS_COLOR = {
 	-- not to learn yet, for whatever reason: red, as the game's own tooltip
-	-- shows it (user, 2026-12-13)
+	-- shows it (user, 2026-12-13); one of a profession you don't have too
+	-- (user, 2026-12-28)
 	now = { 0.25, 1, 0.25 }, skill = { 1, 0.25, 0.25 }, level = { 1, 0.25, 0.25 },
-	rep = { 1, 0.25, 0.25 }, other = { 0.75, 0.75, 0.75 }, known = { 0.5, 0.5, 0.5 },
+	rep = { 1, 0.25, 0.25 }, other = { 1, 0.25, 0.25 }, known = { 0.5, 0.5, 0.5 },
 }
+-- A level of a profession as text: red while yours is lower, or you don't have
+-- the profession (user, 2026-12-28); reached: as the text around it.
+function RA.LevelText(prof, level, text)
+	local have = RA.Skills()[prof]
+	text = tostring(text or level)
+	return have and have.rank >= level and text or "|cffff4040" .. text .. "|r"
+end
 function RA.StatusText(r)
 	local s = r.status
 	if s == "now" then return L.STATUS_NOW end
@@ -656,7 +696,8 @@ end
 -- ------------------------------------------------------------ waypoints
 -- The game's own map pin (other addons' arrows follow it: Quest Assistant's,
 -- TomTom's "/way" too if installed) and the map opened on that zone.
-function RA.Waypoint(map, x, y, title)
+-- dots: the map shows the places as dots, no mark of its own.
+function RA.Waypoint(map, x, y, title, dots)
 	local set = false
 	if C_Map.SetUserWaypoint and UiMapPoint then
 		local can = not C_Map.CanSetUserWaypointOnMap or C_Map.CanSetUserWaypointOnMap(map)
@@ -678,6 +719,7 @@ function RA.Waypoint(map, x, y, title)
 		if not WorldMapFrame:IsShown() and ToggleWorldMap then pcall(ToggleWorldMap) end
 		if WorldMapFrame:IsShown() then pcall(WorldMapFrame.SetMapID, WorldMapFrame, map) end
 	end
+	if ns.ReagentMap and not dots then ns.ReagentMap.Target(map, x, y, set) end
 end
 
 -- ------------------------------------------------------------ by recipe
@@ -895,11 +937,22 @@ local function PlaceOrder(a, b)
 	return false
 end
 
+-- The first of these sources (your faction's) that has no coordinates, being in
+-- a dungeon: its name and the dungeon's, nothing more (user, 2026-12-28: Annora
+-- in Uldaman, the row was empty): { name, zone }, or nil.
+local function Unplaced(list)
+	for _, index in ipairs(type(list) == "table" and list or {}) do
+		local src = (ns.Sources or {})[index]
+		local place = src and (src.side == nil or src.side == UnitFactionGroup("player")) and (src.places or {})[1]
+		if place and not place.map then return { name = RA.SourceName(src), zone = AreaName(place.area) } end
+	end
+end
+
 -- Every one of these sources (your faction's), each at its nearest place.
 local function AllSources(list)
 	local out = {}
 	for _, index in ipairs(type(list) == "table" and list or {}) do
-		out[#out + 1] = NearestSource({ index })
+		out[#out + 1] = NearestSource({ index }) or Unplaced({ index })
 	end
 	table.sort(out, PlaceOrder)
 	return out
@@ -978,6 +1031,7 @@ function RA.Ranks(prof)
 				if mine then best.where = NearestSource(alt.starts) break end
 			end
 		end
+		best.where = best.where or Unplaced(best.list)
 	end
 	return out
 end
@@ -1013,9 +1067,10 @@ function RA.TrainerNow(prof)
 end
 
 -- ------------------------------------------------------------ quests
--- Of the quests that give a recipe, your side's nearest, and where it starts.
+-- Of the quests that give a recipe, your side's nearest, where it starts, and
+-- its id.
 local function NearestQuest(quests, faction)
-	local quest, where
+	local quest, where, id
 	for _, qq in ipairs(quests) do
 		for _, alt in ipairs(qq.alternatives or {}) do
 			local mine = not alt.sides
@@ -1023,12 +1078,12 @@ local function NearestQuest(quests, faction)
 			if mine then
 				local w = NearestSource(alt.starts)
 				if not quest or (w and w.yards and not (where and where.yards and where.yards <= w.yards)) then
-					quest, where = qq, w
+					quest, where, id = qq, w, alt.id
 				end
 			end
 		end
 	end
-	return quest, where
+	return quest, where, id
 end
 
 -- The profession's recipes a quest gives and nothing sells (user,
@@ -1049,10 +1104,10 @@ function RA.QuestRecipes(opts)
 	for _, recipe in ipairs((ns.Catalog or {})[opts.prof] or {}) do
 		local facts = (ns.RecipeSources or {})[recipe.spell]
 		local quests = facts and not facts.vendors and facts.quests
-		local drops = q and recipe.teach and DropMobs(q, recipe.teach)
+		local drops = quests and q and recipe.teach and DropMobs(q, recipe.teach)
 		if quests and quests[1] and not recipe.rank and (not recipe.faction or recipe.faction == faction)
 			and not (type(drops) == "table" and #drops > 0) and not NearestSource(facts.trainers) then
-			local quest, where = NearestQuest(quests, faction)
+			local quest, where, id = NearestQuest(quests, faction)
 			if quest then
 				local status = RecipeStatus(recipe, opts.prof, skillsNow, knownRank[opts.prof])
 				local name = SpellName(recipe.spell) or ("#" .. recipe.spell)
@@ -1060,7 +1115,7 @@ function RA.QuestRecipes(opts)
 					and (not search or name:lower():find(search, 1, true) ~= nil)
 				if show then
 					out[#out + 1] = { spell = recipe.spell, recipe = recipe, prof = opts.prof, name = name,
-						status = status, quest = quest.name, level = quest.level, where = where }
+						status = status, quest = quest.name, id = id, level = quest.level, where = where }
 				end
 			end
 		end
@@ -1070,6 +1125,93 @@ function RA.QuestRecipes(opts)
 		if sa ~= sb then return sa < sb end
 		return a.name < b.name
 	end)
+	return out
+end
+
+-- ------------------------------------------------------------ on the map
+RA.IS_SECONDARY = { [185] = true, [129] = true, [356] = true }   -- Cooking, First Aid, Fishing
+-- The professions that have recipes, the primary ones first: yours, then the others.
+function RA.RecipeProfessions()
+	local yours, others, have = {}, {}, RA.Skills()
+	for prof, list in pairs(ns.Catalog or {}) do
+		for _, recipe in ipairs(list) do
+			if not recipe.rank then
+				local to = have[prof] and yours or others
+				to[#to + 1] = prof
+				break
+			end
+		end
+	end
+	-- the primary ones first (user, 2026-12-28)
+	local second = RA.IS_SECONDARY
+	local function Order(a, b)
+		if second[a] ~= second[b] then return not second[a] end
+		return RA.ProfessionName(a) < RA.ProfessionName(b)
+	end
+	table.sort(yours, Order)
+	table.sort(others, Order)
+	return yours, others
+end
+
+-- Who has recipes you don't know, for the map's points (MapPins.lua): kind
+-- "vendors", "trainers" or "quests"; on(prof): that profession's or not.
+-- { { kind, name, area, map, zone, x, y, now (one of them to learn now),
+-- recipes = { { spell, recipe, prof, name, status } } } }; a quest's: quest (its
+-- name), id, level too, name being who gives it.
+function RA.MapPoints(kind, on)
+	local out = {}
+	local function Add(p)
+		p.kind, p.now = kind, false
+		for _, r in ipairs(p.recipes) do if r.status == "now" then p.now = true end end
+		out[#out + 1] = p
+	end
+	if kind ~= "quests" then
+		for _, zone in ipairs(RA.BuildZones({ all = true, hideKnown = true, from = kind, on = on })) do
+			for _, v in ipairs(zone.vendors) do
+				Add({ name = v.name, area = v.area, map = v.map, zone = zone.map, x = v.x, y = v.y, recipes = v.recipes })
+			end
+		end
+		return out
+	end
+	local byQuest = {}
+	for prof in pairs(ns.Catalog or {}) do
+		for _, r in ipairs(on(prof) and RA.QuestRecipes({ prof = prof, hideKnown = true }) or {}) do
+			local w = r.where
+			if w and w.map and w.x then
+				local key = r.id or r.quest
+				local p = byQuest[key]
+				if not p then
+					p = { quest = r.quest, id = r.id, level = r.level, name = w.name, area = w.area, map = w.map,
+						zone = ZoneOf(w.map), x = w.x, y = w.y, recipes = {} }
+					byQuest[key] = p
+				end
+				p.recipes[#p.recipes + 1] = r
+			end
+		end
+	end
+	for _, p in pairs(byQuest) do Add(p) end
+	return out
+end
+
+-- The recipes you don't know that drop, by the item that teaches them:
+-- { [item] = { spell, recipe, prof, name, status } }
+function RA.UnknownDrops(on)
+	local out, skillsNow = {}, RA.Skills()
+	local knownRank = KnownRanks(skillsNow)
+	local faction = UnitFactionGroup("player")
+	for prof, list in pairs(ns.Catalog or {}) do
+		if on(prof) then
+			for _, recipe in ipairs(list) do
+				if recipe.teach and not recipe.rank and (not recipe.faction or recipe.faction == faction) then
+					local status = RecipeStatus(recipe, prof, skillsNow, knownRank[prof])
+					if status ~= "known" then
+						out[recipe.teach] = { spell = recipe.spell, recipe = recipe, prof = prof, status = status,
+							name = SpellName(recipe.spell) or ("#" .. recipe.spell) }
+					end
+				end
+			end
+		end
+	end
 	return out
 end
 
@@ -1122,7 +1264,19 @@ function RA.WhereFrom(spell, most)
 	for i = #list, most + 1, -1 do list[i] = nil end
 	if #list == 0 then
 		for _, kind in ipairs(recipe.source or {}) do
-			if #list < most then list[#list + 1] = { kind = kind } end
+			-- what holds it, by its name (user, 2026-12-28: "what container?")
+			local named = false
+			for _, drop in ipairs(facts.drops or {}) do
+				for _, index in ipairs(drop.category == kind and drop.sources or {}) do
+					local src = (ns.Sources or {})[index]
+					if src and src.name and #list < most then
+						local name = src.kind == "container" and C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(src.id)
+						list[#list + 1] = { kind = kind, name = name or src.name }
+						named = true
+					end
+				end
+			end
+			if not named and #list < most then list[#list + 1] = { kind = kind } end
 		end
 		if #list == 0 then list[1] = { kind = (recipe.autoLearned or (recipe.skill or 0) <= 1) and "start" or "unknown" } end
 	end
@@ -1264,10 +1418,9 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 		RecipeAssistantDB = type(RecipeAssistantDB) == "table" and RecipeAssistantDB or {}
 		RA.db = RecipeAssistantDB
 		if RA.db.mapPins == nil then RA.db.mapPins = true end
-		-- The Quest and Drop parts are folded until you open them (user,
-		-- 2026-12-24: too many open parts to take in); then as you left them.
-		if RA.db.questShut == nil then RA.db.questShut = true end
-		if RA.db.dropShut == nil then RA.db.dropShut = true end
+		-- The Recipes tab's parts folded each by itself; one is open at a time
+		-- now (user, 2026-12-28), kept in openPart: what they left is cleared.
+		RA.db.rankShut, RA.db.recipeShut, RA.db.questShut, RA.db.dropShut = nil, nil, nil, nil
 		RA.db.hideKnown = true   -- always, no longer an option (user, 2026-12-24)
 		RecipeAssistantPrices = type(RecipeAssistantPrices) == "table" and RecipeAssistantPrices or {}
 		-- Turned off in its options (user, 2026-12-24): no event is followed
