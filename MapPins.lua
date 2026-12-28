@@ -117,9 +117,10 @@ local function Tint(text, c)
 	return ("|cff%02x%02x%02x%s|r"):format(c[1] * 255, c[2] * 255, c[3] * 255, text)
 end
 
-local function Cost(recipe)
-	local copper, _, favor = RA.Price(recipe)
+local function Cost(recipe, seller)
+	local copper, _, favor, goods = RA.Price(recipe, seller)
 	if favor then return L.COST_FAVOR_SHORT:format(favor) end
+	if goods then return RA.GoodsText(goods) .. (copper and " + " .. ns.Reagents.Coins(copper) or "") end
 	return copper and ns.Reagents.Coins(copper) or ""
 end
 
@@ -135,7 +136,7 @@ local function BySkill(recipes)
 	return list
 end
 
--- Its recipes as the tables of the item tooltips: green to learn now, red not
+-- Its recipes as the tables of the item tooltips: by how hard they are, red not
 -- yet; what they cost at a vendor's or a trainer's, their chance from a mob. All
 -- of them, none left out (user, 2026-12-28): too many for the screen's height go
 -- on beside the first ones, in so many blocks of columns.
@@ -147,23 +148,26 @@ local function RecipeTable(p, blocks)
 		local at, block = (i - 1) % high + 1, math.floor((i - 1) / high) + 1
 		local n = block > 1 and block or ""
 		local value = third == "rate" and (r.chance and ns.Reagents.Percent(r.chance) or "")
-			or third == "price" and Cost(r.recipe) or ""
+			or third == "price" and Cost(r.recipe, p.seller) or ""
 		any = any or value ~= ""
 		local row = rows[at] or {}
 		rows[at] = row
-		row["name" .. n] = Tint(r.name, RA.STATUS_COLOR[r.status == "now" and "now" or "skill"])
-		row["skill" .. n] = ("%s %d"):format(RA.ProfessionName(r.prof), r.recipe.skill or 0)
+		row["name" .. n] = Tint(r.name, RA.RecipeColor(r))
+		-- the profession and the skill apart, each its own column (user, 2026-12-28)
+		row["prof" .. n] = RA.ProfessionName(r.prof)
+		-- in the colour of what it gives you, as in the window (user, 2026-12-28)
+		row["skill" .. n] = Tint(r.recipe.skill or 0, RA.SkillColor(r.spell, r.recipe, r.prof))
 		if third then row[third .. n] = value end
 	end
 	-- order: the columns of several under one pin, the same in each
 	local heads, order = {}, {}
 	for block = 1, blocks do
 		local n = block > 1 and block or ""
-		local cols = { { "name" .. n, L.RCOL_RECIPE }, { "skill" .. n, L.RCOL_SKILL } }
-		if third then cols[3] = { third .. n, third == "rate" and "%" or L.RCOL_COST } end
+		local cols = { { "name" .. n, L.RCOL_RECIPE }, { "prof" .. n, L.RCOL_PROF }, { "skill" .. n, L.RCOL_SKILL } }
+		if third then cols[4] = { third .. n, third == "rate" and "%" or L.RCOL_COST } end
 		for i, h in ipairs(cols) do
 			order[#order + 1] = h
-			if i < 3 or any then heads[#heads + 1] = h end
+			if i < 4 or any then heads[#heads + 1] = h end
 			for _, row in ipairs(rows) do row[h[1]] = row[h[1]] or "" end
 		end
 	end
@@ -946,6 +950,45 @@ local function BuildButton()
 	Shown()
 end
 
+-- The game's own picture behind its quest log, in our blue (user, 2026-12-28: a plain
+-- ground was dull; then on every tab beside the map). It is very dark, a blue
+-- laid over it would hide it: so its light alone, tinted, twice, on a ground darker
+-- than our windows', which it brings back to about theirs. Without a picture
+-- the ground is the windows'. On f, over its ground (base), as large as at;
+-- gives what looks again whether the game has put another one; off: none, a window's
+-- ground. The same in Quest Assistant for its tabs.
+local UNDER, TINT = { 0.004, 0.016, 0.024 }, { 0.20, 0.50, 0.65 }
+local function MapPicture(f, base, at)
+	local two, last = {}, nil
+	for i = 1, 2 do
+		two[i] = f:CreateTexture(nil, "BACKGROUND", nil, i - 8)
+		two[i]:SetPoint("TOPLEFT", at or f, "TOPLEFT")
+		two[i]:SetPoint("BOTTOMRIGHT", at or f, "BOTTOMRIGHT")
+		two[i]:Hide()
+	end
+	return function(off)
+		local from = not off and QuestScrollFrame and QuestScrollFrame.Background
+		local atlas = from and from.GetAtlas and from:GetAtlas()
+		local file = from and not atlas and from:GetTexture() or nil
+		local now = atlas or file
+		if (now or off) == last then return end
+		last = now or off
+		ns.Look.Paint(base, now and UNDER or ns.Look.GROUND, off and ns.Look.GLASS or 1)
+		for _, t in ipairs(two) do
+			if atlas then
+				t:SetAtlas(atlas)
+			elseif file then
+				t:SetTexture(file)
+				t:SetTexCoord(from:GetTexCoord())
+			end
+			t:SetDesaturated(true)
+			t:SetVertexColor(unpack(TINT))
+			t:SetBlendMode("ADD")
+			t:SetShown(now ~= nil)
+		end
+	end
+end
+
 -- A tab at the map's side, the look of Quest Assistant's beside it. UIParent's:
 -- a child of the world map taints it.
 local TAB_STEP = 46   -- tab to tab, as Quest Assistant's
@@ -1056,8 +1099,8 @@ do
 				elseif key == "prof" then value[r] = RA.ProfessionName(r.prof)
 				elseif key == "skill" then value[r] = r.recipe.skill or 0
 				elseif key == "cost" and p.kind ~= "quests" then
-					local copper, _, favor = RA.Price(r.recipe)
-					value[r] = favor and 1e12 + favor or copper   -- another coin: after the money
+					local copper, _, favor, goods = RA.Price(r.recipe, p.seller)
+					value[r] = favor and 1e12 + favor or goods and 1e12 + goods[1][2] or copper   -- another coin: after the money
 				end
 			end
 			if key then
@@ -1167,7 +1210,9 @@ do
 					fs:SetPoint("LEFT", indent, 0)
 					fs:SetWidth(math.max(20, w - right - indent - 4))
 				else
-					fs:SetJustifyH(widths.words and k == 2 and "LEFT" or "RIGHT")
+					-- the heads (they have hits) all from the left, also over numbers
+					-- (user, 2026-12-28: Cost alone stood at the right)
+					fs:SetJustifyH((row.hits or widths.words and k == 2) and "LEFT" or "RIGHT")
 					fs:SetPoint("RIGHT", -right - 5, 0)
 					fs:SetWidth(cw + 1)
 					right = right + cw + 10
@@ -1260,23 +1305,26 @@ do
 		-- the profession apart from the skill, no coordinates (user, 2026-12-28)
 		local rec = { Wide(L.RCOL_PROF) + ARROW, Wide(L.RCOL_SKILL), Wide(L.RCOL_COST), words = true }
 		local names, recipes, seen = Wide(L.COL_ZONE, HEAD), Wide(L.RCOL_RECIPE), {}
+		local costs = {}
 		for _, z in ipairs(zones) do
 			names = math.max(names, Wide("+ " .. z.name, HEAD))
 			for k, key in ipairs({ "levels", "now", "later" }) do zone[k] = math.max(zone[k], Wide(tostring(z[key]), HEAD)) end
 			for _, p in ipairs(z.points) do
 				recipes = math.max(recipes, Wide(p.quest or p.name or "") + 20)   -- its icon
 				for _, r in ipairs(p.recipes) do
+					if p.kind ~= "quests" then costs[#costs + 1] = Cost(r.recipe, p.seller) end
 					if not seen[r.spell] then
 						seen[r.spell] = true
 						recipes = math.max(recipes, Wide(r.name) + 18)
 						rec[1] = math.max(rec[1], Wide(RA.ProfessionName(r.prof)))
 						rec[2] = math.max(rec[2], Wide(tostring(r.recipe.skill or 0)))
-						rec[3] = math.max(rec[3], Wide(p.kind == "quests" and "" or Cost(r.recipe)))
 					end
 				end
 			end
 		end
-		return zone, rec, math.max(names + zone[1] + zone[2] + zone[3] + 30, recipes + rec[1] + rec[2] + rec[3] + 30) + 14
+		Wide("")   -- in the rows' font
+		rec[3] = math.max(rec[3], ns.Reagents.CoinsW(costs, measure))
+		return zone, rec, math.max(names + zone[1] + zone[2] + zone[3] + 30, recipes + rec[1] + rec[2] + rec[3] + 30) + 14, costs
 	end
 
 	-- full: as large as the room, over the quest log; bar: with room for the bar
@@ -1284,7 +1332,12 @@ do
 		local Look = ns.Look
 		local GOLD, WHITE = Look.GOLD, Look.WHITE
 		local NOW, LATER = RA.STATUS_COLOR.now, RA.STATUS_COLOR.skill
-		local zoneW, recW, w = Widths(zones)
+		-- over the quest log its picture is behind the rows, as behind the log's: no
+		-- ground of their own, only a light band under an NPC (user, 2026-12-28)
+		local well, band = Look.WELL, BAND
+		if full then well, band = nil, { Look.LIGHT[1], Look.LIGHT[2], Look.LIGHT[3], 0.07 } end
+		local zoneW, recW, w, costs = Widths(zones)
+		local costCells = {}
 		w = math.floor(full and most - 2 * SIDE - (bar and BAR_W or 0) or math.min(w, most - 2 * SIDE - BAR_W))
 		-- one zone: open; else where you are, or the first
 		local at = open
@@ -1327,7 +1380,7 @@ do
 			headed = true
 			Add("head", LIST_ROW, { Head(recSort, "name", L.RCOL_RECIPE), Head(recSort, "prof", L.RCOL_PROF),
 				Head(recSort, "skill", L.RCOL_SKILL), Head(recSort, "cost", L.RCOL_COST) }, recW, 6,
-				"GameFontNormal", Look.WELL, list.recHead)
+				"GameFontNormal", well, list.recHead)
 		end
 		if not zones[1] then   -- kept: its menu is there to tick a profession again
 			RecipeHead()
@@ -1345,12 +1398,16 @@ do
 				RecipeHead()
 				for _, group in ipairs(Sorted(z.points)) do
 					local p = group[1]
-					Add("npc", LIST_ROW, { { ("|T%s:14|t %s"):format(ICON[p.kind], p.quest or p.name or ""), GOLD } }, recW, 6, "GameFontHighlight", BAND).point = p
+					Add("npc", LIST_ROW, { { ("|T%s:14|t %s"):format(ICON[p.kind], p.quest or p.name or ""), GOLD } }, recW, 6, "GameFontHighlight", band).point = p
 					for _, r in ipairs(group[2]) do
-						local row = Add("recipe", LIST_ROW, { { r.name, r.status == "now" and NOW or LATER },
-							{ RA.ProfessionName(r.prof), WHITE }, { r.recipe.skill or 0, WHITE },
-							{ p.kind == "quests" and "" or Cost(r.recipe), WHITE } }, recW, 24, "GameFontHighlight", Look.WELL)
+						local cost = p.kind == "quests" and "" or Cost(r.recipe, p.seller)
+						local row = Add("recipe", LIST_ROW, { { r.name, RA.RecipeColor(r) },
+							{ RA.ProfessionName(r.prof), WHITE },
+							-- in the colour of what it gives you, as in the window (user, 2026-12-28)
+							{ r.recipe.skill or 0, RA.SkillColor(r.spell, r.recipe, r.prof) },
+							{ cost, WHITE } }, recW, 24, "GameFontHighlight", well)
 						row.point, row.recipe = p, r
+						costCells[#costCells + 1] = row.cells[4]
 					end
 				end
 				list.box:ClearAllPoints()
@@ -1360,6 +1417,7 @@ do
 				if i < #zones then y = y + APART end
 			end
 		end
+		ns.Reagents.LineCoins(costCells, costs)   -- by all there is, as the widths
 		for i = n + 1, #list.rows do list.rows[i]:Hide() end
 		if not headed then list.recHead:Hide() end   -- not before: its menu would close
 		list.head:SetSize(w, ZONE_H)
@@ -1387,7 +1445,12 @@ do
 		list:EnableMouse(true)
 		list:EnableMouseWheel(true)   -- else the map under it zooms
 		list:SetScript("OnMouseWheel", function() end)
-		Look.Box(list, true)
+		local base = list:CreateTexture(nil, "BACKGROUND", nil, -8)
+		base:SetAllPoints()
+		Look.Paint(base, Look.GROUND, Look.GLASS)
+		Look.Edge(list, 3, Look.RIM)
+		Look.Edge(list, 0, Look.BRONZE)
+		list.Picture = MapPicture(list, base)
 		Look.Icon(list, ICON.vendors):SetPoint("CENTER", list, "TOPLEFT", 28, -23)
 		list.title = list:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 		list.title:SetPoint("LEFT", list, "TOPLEFT", 53, -23)
@@ -1564,6 +1627,7 @@ do
 		Build()
 		list:ClearAllPoints()
 		list.side = side ~= nil
+		list.Picture(not side)   -- beside the map as the other tabs, on it a window
 		list:SetFrameLevel(side and 100 or 5)   -- over the lists of the other tabs
 		local by = (side or at):GetEffectiveScale() / list:GetEffectiveScale()
 		local was, zones = list.openWas, Zones()
@@ -1926,7 +1990,7 @@ local function Widths(sec, n, w)
 	local widths, used = {}, 0
 	for k = 2, #COLS do
 		local key, most = COLS[k][1], sec.head.cells[COLS[k][1]]:GetStringWidth() or 0
-		for i = 1, n do most = math.max(most, sec.rows[i].cells[key]:GetStringWidth() or 0) end
+		for i = 1, n do most = math.max(most, ns.Reagents.CellW(sec.rows[i].cells[key])) end
 		widths[key] = math.ceil(most) + GAP
 		used = used + widths[key]
 	end
@@ -1989,6 +2053,9 @@ local function Fill(sec, list, w)
 		row.cells.mobs:SetText(tostring(#e.mobs))
 		row:Show()
 	end
+	local prices = {}
+	for i = 1, #list do prices[i] = sec.rows[i].cells.price end
+	R.LineCoins(prices)
 	local widths = Widths(sec, #list, w)
 	LayCells(sec.head, widths, true)
 	for i = 1, #list do LayCells(sec.rows[i], widths) end
@@ -2197,9 +2264,12 @@ local function BuildPanel()
 	panel:SetFrameStrata("FULLSCREEN_DIALOG")
 	panel:SetFrameLevel(60)
 	panel:EnableMouse(true)
-	local bg = panel:CreateTexture(nil, "BACKGROUND")
+	local bg = panel:CreateTexture(nil, "BACKGROUND", nil, -8)
 	bg:SetAllPoints()
 	ns.Look.Paint(bg, ns.Look.GROUND)   -- solid, as the lists on the other tabs (user, 2026-12-28)
+	local Picture = MapPicture(panel, bg)
+	panel:HookScript("OnShow", function() Picture() end)
+	Picture()
 	ns.Look.Edge(panel, 3, ns.Look.RIM)
 	ns.Look.Edge(panel, 0, ns.Look.BRONZE)
 	panel.parts = {

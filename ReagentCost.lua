@@ -21,13 +21,11 @@ local ROW, HEAD = "GameFontHighlight", "GameFontNormal"   -- HEAD: made one by n
 
 local function Api() return Auctionator and Auctionator.API and Auctionator.API.v1 end
 
--- Two digits of copper after silver, so that the coins stand under each other.
-local function Money(copper)
-	copper = math.floor(copper + 0.5)
-	local U = Auctionator.Utilities
-	if U and U.CreatePaddedMoneyString then return U.CreatePaddedMoneyString(copper) end
-	return GetMoneyString(copper, true)
-end
+-- Down to the copper; its cell goes through LineCoins, for the coins to stand under
+-- each other, and is measured by CellW.
+local function Money(copper) return ns.Reagents.Coins(copper, true) end
+local function LineCoins(cells) ns.Reagents.LineCoins(cells) end
+local function CellW(cell) return ns.Reagents.CellW(cell) end
 
 -- What is left of a price when the cost is paid: a loss always with its minus.
 local function Signed(value, plus)
@@ -472,8 +470,11 @@ local function Made(form)
 	-- Auctionator alone has no median
 	if median or low and AuctionHouseAssistant_Price then Row(auction, median, AH_CUT, At(L.MEDIAN, nMedian)) end
 	local wide = { 0, 0 }
-	for _, row in ipairs(madeRows) do
-		for c = 1, 2 do wide[c] = math.max(wide[c], row[c + 1]:GetStringWidth()) end
+	for c = 1, 2 do
+		local cells = {}
+		for r = 2, #madeRows do cells[r - 1] = madeRows[r][c + 1] end
+		LineCoins(cells)
+		for _, row in ipairs(madeRows) do wide[c] = math.max(wide[c], CellW(row[c + 1])) end
 	end
 	madeBox.wide = wide
 	if #madeRows > 1 then
@@ -604,9 +605,14 @@ local function Table(form)
 	-- every recipe (user, 2026-12-26): it grows to the left instead, and names it
 	-- would run into get narrower. The same two columns as the prices over it.
 	local over = madeBox and madeBox:IsShown() and madeBox.wide
-	local wide = { over and over[1] or 0, math.max(over and over[2] or 0, all:GetStringWidth()) }
+	for c = 1, 2 do
+		local cells = { c == 2 and all or nil }
+		for _, row in ipairs(rows) do cells[#cells + 1] = row[c] end
+		LineCoins(cells)
+	end
+	local wide = { over and over[1] or 0, math.max(over and over[2] or 0, CellW(all)) }
 	for _, row in ipairs(rows) do
-		for c = 1, 2 do wide[c] = math.max(wide[c], row[c]:GetStringWidth()) end
+		for c = 1, 2 do wide[c] = math.max(wide[c], CellW(row[c])) end
 	end
 	if over then PlaceMade(wide[1], wide[2]) end
 	local left = RIGHT - 2 * PAD - wide[1] - BETWEEN - wide[2]
@@ -752,7 +758,8 @@ local function WhereBox(form)
 		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 		row:SetScript("OnClick", function(self)
 			local p = self.place
-			if p.x then RA.Waypoint(p.map, p.x, p.y, p.name) end
+			-- in a dungeon: the way in, and the mark says so
+			if p.x then RA.Waypoint(p.map, p.x, p.y, p.entrance and L.ENTRANCE_TO:format(p.name, p.zone or "?") or p.name) end
 		end)
 		where.rows[i] = row
 	end
@@ -762,8 +769,9 @@ end
 local function Asks(place, recipe)
 	if place.kind == "drop" then return place.rate and ns.Reagents.Percent(place.rate) or DASH end
 	if place.kind ~= "vendor" and place.kind ~= "trainer" then return DASH end
-	local copper, _, favor = RA.Price(recipe)
+	local copper, _, favor, goods = RA.Price(recipe, place.seller)
 	if favor then return "|cff99ccff" .. L.COST_FAVOR_SHORT:format(favor) .. "|r" end
+	if goods then return RA.GoodsText(goods) .. (copper and " + " .. ns.UI.Money(copper) or "") end
 	return copper and copper > 0 and ns.UI.Money(copper) or DASH
 end
 
@@ -776,7 +784,7 @@ local function Widths(cells, scale, plain)
 	for r, row in ipairs(cells) do
 		for c, cell in ipairs(row) do
 			cell:SetTextScale(scale)
-			local w = plain and plain[r][c] * scale * 1.05 or cell:GetStringWidth()
+			local w = plain and plain[r][c] * scale * 1.05 or CellW(cell)
 			wide[c] = math.max(wide[c] or 0, math.ceil(w) + 2)
 		end
 	end
@@ -855,8 +863,22 @@ local function Where(form)
 			local cell = whereCell(r, c, r == 1 and HEAD or ROW, row[c])
 			cell:SetWidth(0)
 			cell:SetJustifyH("LEFT")
-			cells[r][c], plain[r][c] = cell, cell:GetStringWidth()
+			cells[r][c] = cell
 		end
+	end
+	-- what it costs: at the column's right, the coins under each other
+	for i, c in ipairs(cols) do
+		if c == 2 and not drops then
+			local costs = {}
+			for r = 1, #texts do
+				cells[r][i]:SetJustifyH("RIGHT")
+				costs[r - 1] = r > 1 and cells[r][i] or nil
+			end
+			LineCoins(costs)
+		end
+	end
+	for r, row in ipairs(cells) do
+		for c, cell in ipairs(row) do plain[r][c] = CellW(cell) end
 	end
 	-- where the client doesn't count the scale in a text's width, we do
 	local first = cells[1] and cells[1][1]
@@ -945,22 +967,30 @@ local function CraftCost(api, info)
 end
 
 -- The same for a recipe by its spell, not learned ones too, for our window's
--- lists (UI.lua). A price is asked for once in a frame: they are hundreds.
+-- lists (UI.lua). A price is asked for once in a frame: they are hundreds. With
+-- unknown: what the rest costs, and { { reagent, how many } } that have no price.
 local once, at
 function RA.CraftCost(spell)
 	local api = Api()
 	local slots = api and Takes(spell)
 	if not slots then return end
 	if at ~= GetTime() then once, at = {}, GetTime() end
-	local keep, sum, unknown = seen, nil, nil
+	local keep, sum, without = seen, nil, nil
 	seen = once
 	for _, slot in ipairs(slots) do
 		local one = Cheapest(api, slot)
-		if not one then sum, unknown = nil, true break end
-		sum = (sum or 0) + one * slot.quantityRequired
+		if one then
+			sum = (sum or 0) + one * slot.quantityRequired
+		else
+			without = without or {}
+			local first = slot.reagents[1]
+			if first and first.itemID then without[#without + 1] = { first.itemID, slot.quantityRequired } end
+		end
 	end
 	seen = keep
-	return sum and math.floor(sum + 0.5), unknown
+	sum = sum and math.floor(sum + 0.5)
+	if without then return nil, true, sum, without end
+	return sum
 end
 
 -- What the list says at a recipe's right (user, 2026-12-26: "how much to craft,
@@ -1066,7 +1096,8 @@ local function Wide()
 	for sign, value in pairs({ ["-"] = loss, [""] = gain }) do
 		local digits = ("%.0f"):format(math.floor(math.abs(value) + 0.5)):gsub("%d", "8")
 		measure:SetText(sign .. Money(tonumber(digits)))
-		wide = math.max(wide, measure:GetStringWidth())
+		LineCoins({ measure })
+		wide = math.max(wide, CellW(measure))
 	end
 	return math.ceil(wide)
 end
@@ -1193,6 +1224,7 @@ local function RowPrice(row, node)
 	if api then value, unknown = Value(api, info) end
 	local gain = (RA.db.listPrice or "cost") ~= "cost"
 	price:SetText(value and Signed(value) or unknown and DASH or "")
+	LineCoins({ price })
 	if not (value and gain) then price:SetTextColor(1, 1, 1)
 	elseif value < 0 then price:SetTextColor(1, 0.4, 0.4)
 	else price:SetTextColor(0.25, 1, 0.25) end
@@ -1329,9 +1361,39 @@ local function AttachList()
 	return box, All
 end
 
+-- Shift-click on the open recipe's icon or name: a link to it (user, 2026-12-28).
+-- The game has only the icon for it, and that only for what makes an item: an
+-- enchant gave nothing. The other keys (Ctrl: try it on) as the game has them.
+local function LinkRecipe(form)
+	local info = form:GetRecipeInfo()
+	if not info then return end
+	local id, link = info.recipeID, nil
+	if form.transaction then
+		local ok, made = pcall(C_TradeSkillUI.GetRecipeOutputItemData, id, form.transaction:CreateCraftingReagentInfoTbl(),
+			form.transaction:GetAllocationItemGUID(), form.GetOutputOverrideQualityID and form:GetOutputOverrideQualityID())
+		link = ok and made and made.hyperlink
+	end
+	link = link or C_TradeSkillUI.GetRecipeLink(id) or C_Spell and C_Spell.GetSpellLink and C_Spell.GetSpellLink(id)
+	if link and HandleModifiedItemClick(link) then return end
+	if IsModifiedClick("CHATLINK") then ns.Reagents.Link(link, info.name, true) end
+end
+local function Linked(form)
+	local name = CreateFrame("Button", nil, form)
+	name:SetAllPoints(form.OutputText)
+	name:SetScript("OnClick", function() LinkRecipe(form) end)
+	local function Set()
+		name:SetShown(form.OutputText:IsShown())
+		-- the game sets its own with each recipe
+		if form.OutputIcon then form.OutputIcon:SetScript("OnClick", function() LinkRecipe(form) end) end
+	end
+	hooksecurefunc(form, "Init", Set)
+	Set()
+end
+
 local function Attach()
 	local form = ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm
 	if not (form and form.Init and form.GetSlotsByReagentType and form.RegisterCallback) then return end
+	if form.OutputText then Linked(form) end
 	local button
 	local function Again()
 		Made(form)   -- first: it may move the reagents down
@@ -1622,14 +1684,17 @@ local function SkinRow(row)
 	end
 end
 
--- Recommended's heading told from the others (user, 2026-12-28): a warm ground,
--- fading to the right, in a gold frame. The row is used again for the others.
+-- Recommended's and the favourites' headings told from the others (user,
+-- 2026-12-28): a warm ground, fading to the right, in a gold frame. The row is
+-- used again for the others.
+local FAVORITES = -1   -- the category the game puts them under
 local WARM = { 0.40, 0.25, 0.06 }
 local warm = setmetatable({}, { __mode = "k" })
 local function SkinBest(row, node)
 	if not (row.CollapseButton and row.GetNormalTexture) then return end
 	local data = node and node.GetData and node:GetData()
-	local on = data ~= nil and data.best ~= nil
+	local category = data and data.categoryInfo
+	local on = data ~= nil and (data.best ~= nil or category ~= nil and category.categoryID == FAVORITES)
 	local own = warm[row]
 	if on and not own then
 		local fill = row:CreateTexture(nil, "BACKGROUND", nil, -7)

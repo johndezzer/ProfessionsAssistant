@@ -33,7 +33,6 @@ local L = {
 	LIST_COL_DIST = "Distance",
 	LIST_COL_ZONE_LEVEL = "Zone lvl",
 	RHEAD_RANKS = "Trainer", -- user, 2026-12-21: not "Rank"
-	RHEAD_RANKS_N = "Trainer (%d now)", -- recipes it teaches you now
 	RHEAD_RECIPE_N = "Recipe (%d)",
 	RCOL_UPTO = "Up to",
 	RCOL_FROM = "From",
@@ -128,12 +127,16 @@ local L = {
 	TILE_NONE = "No vendor or trainer has one.",
 	TILE_CLICK = "Click: only this profession.",
 	RANK_NEXT = "Next rank",
+	RANK_LEARN = "Learn %s",  -- the profession window's Recommended at the cap (user, 2026-12-28)
+	RANK_CAPPED = "Your skill is at its cap: crafting raises it no more. This rank takes it up to %d.",
 	RANK_VENDOR = "Book",
 	RANK_TRAINER = "Trainer",
 	RANK_QUEST = "Quest",
 	RANK_QUEST_FROM = "Quest: %s",
 	RANK_BOOK_FROM = "Book: %s",
 	RANK_CLICK = "Click: a waypoint there and the map.",
+	ENTRANCE = "Entrance",
+	ENTRANCE_TO = "%s (%s, entrance)", -- a trainer in a dungeon, the dungeon
 	TILE_CLICK_ALL = "Click: every profession again.",
 	NOTHING = "No vendor or trainer has a recipe for this choice.",
 	PICK_ZONE = "Click a zone for its vendors and trainers.",
@@ -181,9 +184,23 @@ local L = {
 	FILTER_YELLOW = "Yellow",
 	FILTER_GREEN = "Green",
 	FILTER_RED = "Unlearned", -- the red ones, in the game's own word (user, 2026-12-28)
+	-- the squares right of the Recipes tab's search (user, 2026-12-28)
+	COLOR_NAMES = { orange = "Orange", yellow = "Yellow", green = "Green", grey = "Grey", red = "Red" },
+	COLOR_TIPS = {
+		orange = "Making it always raises your skill.",
+		yellow = "Making it often raises your skill.",
+		green = "Making it seldom raises your skill.",
+		grey = "Making it no longer raises your skill, whether you can learn it yet or not.",
+		red = "It would raise your skill, but you can't learn it yet: it needs more skill, a level, reputation or a profession you don't have.",
+	},
+	COLOR_CLICK = "Click: show only this color. Several can be on; none on: all.",
+	COLOR_SORT_TIP = "Click: sort by color, from orange to red (again: by skill).",
+	COLORS_NONE = "No recipe of the chosen colors. Others: right of the search.",
 	FILTER_SKILL = "Skill",   -- its other submenus
 	FILTER_NEXT = "Next (%d-%d)", -- under Flat list: the step of 50 your skill is in
 	FILTER_PRICE = "Price",
+	FILTER_SOURCE = "Source", -- where a recipe comes from (user, 2026-12-28)
+	FILTER_FROM = { trainer = "Trainer", quest = "Quest", drop = "Drop", vendor = "Vendor" },
 	-- the section on top of the list, and its tick in the menu (user, 2026-12-28)
 	RECOMMENDED = "Recommended",
 	OTHERS = "Others",        -- the flat list's heading under it (user, 2026-12-28)

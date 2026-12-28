@@ -6,6 +6,7 @@
 -- builds its list as always; what is not of a ticked colour is taken out of it
 -- after, and what is left sorted by the skill it needs (ReagentCost.lua).
 -- The skill a recipe needs is a filter too, in steps of 50 (user, 2026-12-26).
+-- So is where it comes from: a trainer, a quest, a drop, a vendor (user, 2026-12-28).
 -- "Flat list" takes the headings out: all recipes in one list by their skill.
 -- Favourites stay whatever is filtered, by the colours or by the game's own
 -- filters (user, 2026-12-26); a search has none, as the game has it.
@@ -46,7 +47,18 @@ local function RangeTicked(skill, low, high)
 	return Ranges()[math.min(math.ceil(skill / STEP), math.ceil(TOP / STEP))] == true
 end
 
-local function Any() return AnyColor() or AnyRange() end
+-- The ticked sources; one of a recipe's is enough. None ticked: all of them.
+local FROM = { "trainer", "quest", "drop", "vendor" }   -- in the menu
+local function Sources() return RA.db.recipeFrom end
+local function AnySource() return next(Sources()) ~= nil end
+local function SourceTicked(spell)
+	if not AnySource() then return true end
+	local has = RA.RecipeOrigins(spell)
+	for name in pairs(Sources()) do if has[name] then return true end end
+	return false
+end
+
+local function Any() return AnyColor() or AnyRange() or AnySource() end
 
 -- The game's difficulties by our names; a recipe of no other is grey.
 local ORDER = { "red", "orange", "yellow", "green" }   -- in the menu
@@ -71,6 +83,7 @@ local function Prune(node, low, high)
 			local name = NameOf(data.recipeInfo.relativeDifficulty)
 			local recipe = RA.RecipeDetails(data.recipeInfo.recipeID)
 			keep = (not AnyColor() or name ~= nil and Ticked()[name] == true) and RangeTicked(recipe and recipe.skill, low, high)
+				and SourceTicked(data.recipeInfo.recipeID)
 		elseif data.categoryInfo then
 			keep = data.categoryInfo.categoryID == FAVORITES or Prune(child, low, high)
 		end
@@ -214,7 +227,7 @@ local function AddFuture(page, root)
 	end
 	local slots = TickedSlots()
 	for i, entry in ipairs(future) do
-		if not recipes[entry.spell] and Wanted(entry.skill) and SlotTicked(slots, entry.item) then
+		if not recipes[entry.spell] and Wanted(entry.skill) and SlotTicked(slots, entry.item) and SourceTicked(entry.spell) then
 			local info = C_TradeSkillUI.GetRecipeInfo(entry.spell)
 			local id = info and info.name and info.categoryID
 			if id and not info.learned and (not search or info.name:lower():find(search, 1, true)) then
@@ -271,11 +284,18 @@ end
 -- cheapest, five of them, on top of the list under the favourites; the same
 -- recipes stay under their headings too. Orange and yellow ones, by the game's
 -- own word, by what the list says at their right (ns.NetCost, ReagentCost.lua). Whatever is filtered, as the favourites.
+-- With your skill at its cap none raises it: the next rank and who teaches it
+-- instead (user, 2026-12-28: the section was gone without a word). Second of
+-- what it returns; at the last cap nothing.
 local RECOMMENDED, MOST = -2, 5
 local function Best(page)
 	local C, prof = C_TradeSkillUI, SkillLine(page.professionInfo)
 	local have = prof and RA.Skills()[prof]
-	if RA.db.hideRecommended or not (have and ns.NetCost) or have.maxRank > 0 and have.rank >= have.maxRank then return {} end
+	if RA.db.hideRecommended or not (have and ns.NetCost) then return {} end
+	if have.maxRank > 0 and have.rank >= have.maxRank then
+		-- without prices there is no tick in the menu to take it away with
+		return {}, ns.ListPrice and ns.ListPrice() and RA.NextRank(prof) or nil
+	end
 	local out, there = {}, {}
 	local function Add(info, color, future)
 		if not (info and info.name and (color == "orange" or color == "yellow")) or there[info.recipeID] or info.disabled or info.isRecraft then return end
@@ -309,14 +329,16 @@ end
 
 -- The section as it is to be now. Returns whether anything changed.
 local function AddRecommended(page, root)
-	local best, old, place = Best(page), nil, 1
+	local best, rank = Best(page)
+	local old, place = nil, 1
+	local function Who(r) return r and r.cap .. (r.where and r.where.name or "") end
 	for i, node in ipairs(root:GetNodes()) do
 		local data = node:GetData()
 		if data.best then old = node
 		elseif data.categoryInfo and data.categoryInfo.categoryID == FAVORITES then place = i + 1 end
 	end
 	local was = old and old:GetData().best or {}
-	local same = #was == #best
+	local same = #was == #best and Who(old and old:GetData().rank) == Who(rank)
 	for i, e in ipairs(best) do same = same and was[i].id == e.id and was[i].by == e.by and was[i].what == e.what and was[i].sale == e.sale end
 	if same then return false end
 	local collapses, shut = page.GetCollapses and page:GetCollapses(), nil
@@ -326,17 +348,19 @@ local function AddRecommended(page, root)
 	else
 		shut = collapses and collapses[RECOMMENDED]
 	end
-	if not best[1] then return true end
+	if not (best[1] or rank) then return true end
 	local category = { name = L.RECOMMENDED, uiOrder = 0, group = 1.5, categoryID = RECOMMENDED }
-	local heading = Put(root, { categoryInfo = category, group = 1.5, best = best }, place)
+	local heading = Put(root, { categoryInfo = category, group = 1.5, best = best, rank = rank }, place)
 	Put(heading, { topPadding = true, order = -1 }, 1)
+	-- a bare row to the game, as high as this says; RankRow fills it
+	if rank then Put(heading, { dividerHeight = 20, rank = rank, order = 0 }, 2) end
 	for i, e in ipairs(best) do
 		local info = CopyTable(e.info)
 		info.favoritesInstance = "recommended"   -- told from the same recipe under its heading, as the game's favourites
 		e.info = info
 		Put(heading, { recipeInfo = info, future = e.future, bestOf = e, order = 0 }, i + 1)
 	end
-	Put(heading, { bottomPadding = true, order = 1 }, #best + 2)
+	Put(heading, { bottomPadding = true, order = 1 }, #best + (rank and 3 or 2))
 	if shut then heading:SetCollapsed(true) end
 	return true
 end
@@ -462,7 +486,8 @@ end
 
 -- Left of each name: the skill it needs, and the game's arrow with its tooltip,
 -- the chance of a skill-up; the name in that chance's colour too, a future one
--- red (user, 2026-12-26: the arrow and the colour are hints, both stay).
+-- red (user, 2026-12-26: the arrow and the colour are hints, both stay), or grey
+-- if it would no longer raise your skill (user, 2026-12-28).
 local numbers, tints = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
 local RED = RA.STATUS_COLOR.skill
 local COLORS = { orange = DIFFICULT_DIFFICULTY_COLOR, yellow = FAIR_DIFFICULTY_COLOR, green = EASY_DIFFICULTY_COLOR }
@@ -497,18 +522,72 @@ local function Row(row, node)
 			if color ~= HIGHLIGHT_FONT_COLOR then Tint(self) end
 		end)
 	end
-	local recipe = RA.RecipeDetails(info.recipeID)
+	local recipe, prof = RA.RecipeDetails(info.recipeID)
 	local skill = recipe and recipe.skill or 0
 	number:SetText(skill > 0 and skill or "")
 	number:SetShown(not RA.db.hideLevels)
 	local name = NameOf(info.relativeDifficulty)
 	local color = COLORS[name]
-	tints[row] = data.future and RED or color and { color:GetRGB() } or nil
+	local grey = data.future and recipe and RA.SkillColor(info.recipeID, recipe, prof) == RA.HUE.grey
+	tints[row] = grey and RA.HUE.grey or data.future and RED or color and { color:GetRGB() } or nil
 	if tints[row] then number:SetTextColor(unpack(tints[row])) else number:SetTextColor(0.5, 0.5, 0.5) end
 	row:SetLabelFontColors(row:GetLabelColor())   -- the game's, then ours over it
 	row.SkillUps:ClearAllPoints()
 	row.SkillUps:SetPoint("LEFT", row, "LEFT", ARROW - ns.ListShift(), name == "orange" and 1 or 0)
 	if data.future then row.SkillUps:Hide() end
+end
+
+-- The next rank's row under Recommended: "Learn Artisan: Annora, Uldaman", how far;
+-- a click: the way there. The game uses the bare rows again as spacing ones.
+local rankRows = setmetatable({}, { __mode = "k" })
+local function RankTip(self)
+	local rank = self.rank
+	local w, from = rank.where, ns.RankFrom(rank)
+	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+	GameTooltip:AddLine(L.RANK_NEXT .. ": " .. rank.name, 1, 0.82, 0)
+	GameTooltip:AddLine(L.RANK_CAPPED:format(rank.cap), 1, 1, 1, true)
+	GameTooltip:AddLine(" ")
+	GameTooltip:AddDoubleLine(from, w and w.name or "", 0.75, 0.75, 0.75, 1, 1, 1)
+	if w and w.zone then GameTooltip:AddDoubleLine(L.COL_ZONE, w.zone, 0.75, 0.75, 0.75, 1, 1, 1) end
+	if w and w.x then
+		GameTooltip:AddDoubleLine(w.entrance and L.ENTRANCE .. ", " .. (RA.ZoneName(w.map) or "") or L.LIST_COL_WHERE,
+			("%.1f, %.1f"):format(w.x, w.y), 0.75, 0.75, 0.75, 1, 1, 1)
+	end
+	local level = rank.recipe.level or 0   -- the skill it needs is under the cap
+	if level > (UnitLevel("player") or 0) then GameTooltip:AddDoubleLine(L.RCOL_LEVEL, level, 0.75, 0.75, 0.75, unpack(RED)) end
+	if w and w.x then GameTooltip:AddLine(L.RANK_CLICK, 0.5, 0.8, 1) end
+	GameTooltip:Show()
+end
+local function RankRow(row, node)
+	local data = node and node.GetData and node:GetData()
+	local rank = data and not data.categoryInfo and data.rank
+	local b = rankRows[row]
+	if not rank then
+		if b then b:Hide() end
+		return
+	end
+	if not b then
+		b = CreateFrame("Button", nil, row)
+		b:SetAllPoints()
+		ns.Look.Hover(b, 0.1)
+		b.far = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		b.far:SetPoint("RIGHT", -5, 0)
+		b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		b.text:SetPoint("LEFT", -5, 0)
+		b.text:SetPoint("RIGHT", b.far, "LEFT", -8, 0)
+		b.text:SetJustifyH("LEFT")
+		b.text:SetWordWrap(false)
+		b:SetScript("OnClick", function(self) ns.RankWaypoint(self.rank) end)
+		b:SetScript("OnEnter", RankTip)
+		b:SetScript("OnLeave", GameTooltip_Hide)
+		rankRows[row] = b
+	end
+	b.rank = rank
+	local w, learn = rank.where, L.RANK_LEARN:format(rank.name)
+	local who = w and w.name and (w.name .. (w.zone and ", " .. w.zone or ""))
+	b.text:SetText("|cffffd100" .. learn .. (who and ":|r " .. who or "|r"))
+	b.far:SetText(w and w.yards and RA.Distance(w.yards) or "")
+	b:Show()
 end
 
 local lastProfession
@@ -604,8 +683,10 @@ local function Attach()
 		return anew
 	end
 	function ns.KeepChosen() KeepChosen(page) end
-	if ScrollUtil and ScrollUtil.AddInitializedFrameCallback then
+	if ScrollUtil and ScrollUtil.AddInitializedFrameCallback and ScrollUtil.AddAcquiredFrameCallback then
 		ScrollUtil.AddInitializedFrameCallback(list.ScrollBox, function(_, row, node) Row(row, node) end, numbers)
+		-- a bare row has no initializer, so it tells only of being taken
+		ScrollUtil.AddAcquiredFrameCallback(list.ScrollBox, function(_, row, node) RankRow(row, node) end, rankRows)
 		function ns.PaintLevels() list.ScrollBox:ForEachFrame(function(row, node) Row(row, node) end) end
 	end
 	-- closed: opened again, even on the same profession, it starts anew
@@ -684,11 +765,19 @@ local function Attach()
 		end
 		-- what the list says at each recipe's right (ReagentCost.lua): no filter,
 		-- so the red cross leaves it as it is
-		if not (ns.ListPrice and ns.ListPrice()) then return end
-		local listed = root:CreateButton(L.FILTER_PRICE)
-		for _, what in ipairs({ "cost", "vendor", "auction" }) do
-			listed:CreateRadio(L.LIST_PRICES[what], function(key) return ns.ListPrice() == key end,
-				function(key) ns.ListPrice(key) end, what)
+		if ns.ListPrice and ns.ListPrice() then
+			local listed = root:CreateButton(L.FILTER_PRICE)
+			for _, what in ipairs({ "cost", "vendor", "auction" }) do
+				listed:CreateRadio(L.LIST_PRICES[what], function(key) return ns.ListPrice() == key end,
+					function(key) ns.ListPrice(key) end, what)
+			end
+		end
+		local sources = root:CreateButton(L.FILTER_SOURCE)
+		for _, name in ipairs(FROM) do
+			sources:CreateCheckbox(L.FILTER_FROM[name], function(key) return Sources()[key] == true end, function(key)
+				Sources()[key] = not Sources()[key] or nil
+				Rebuild()
+			end, name)
 		end
 	end
 	Menu.ModifyMenu("MENU_PROFESSIONS_FILTER", function(owner, root)
@@ -697,7 +786,7 @@ local function Attach()
 		ns.DressMenu(root)   -- in our look, as the map's
 	end)
 
-	-- the red cross on the Filter button: there with a colour or a skill ticked or
+	-- the red cross on the Filter button: there with a colour, a skill or a source ticked or
 	-- Next not, and it puts them back as they are at first: Next alone
 	hooksecurefunc(dropdown, "ValidateResetState", function(self)
 		if Any() or not RA.db.skillNext then self.ResetButton:Show() end
@@ -707,6 +796,7 @@ local function Attach()
 		RA.db.skillNext = true
 		wipe(Ticked())
 		wipe(Ranges())
+		wipe(Sources())
 		Rebuild()
 	end)
 	dropdown:ValidateResetState()
@@ -719,6 +809,7 @@ RA.OnChange(function(event)
 	if RA.db.skillNext == nil then RA.db.skillNext = true end   -- ticked at first (user, 2026-12-28); false: unticked
 	RA.db.skillMine = nil   -- "Up to mine", a tick no longer there
 	if type(RA.db.skillRanges) ~= "table" then RA.db.skillRanges = {} end
+	if type(RA.db.recipeFrom) ~= "table" then RA.db.recipeFrom = {} end
 	-- the game loads its window when it is first opened; a client with the
 	-- old window never does
 	if EventUtil and EventUtil.ContinueOnAddOnLoaded then

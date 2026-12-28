@@ -214,6 +214,38 @@ local bySpell      -- spell -> { recipe = catalog entry, prof = skill line }
 local vendorsOf    -- source index -> { spell, ... } (recipes it sells or, a trainer, teaches)
 local extraSources = {}   -- "q<npc>" -> a vendor from Questie, as our sources
 
+-- NPCs of one side that the data has no side of, so both got them (user,
+-- 2026-12-28: Melanie Sable, of Farholde Keep, offered to the Horde). All who sell or
+-- teach a recipe were compared with Questie's data that day; her own is by her quest
+-- there, for the Alliance alone, and by the trainer guides.
+do
+	local SIDES = {
+		[251973] = "Alliance",   -- Dominique Stefano
+		[259287] = "Alliance",   -- Melanie Sable
+		[270780] = "Horde",      -- Qujo
+	}
+	for _, src in pairs(ns.Sources or {}) do
+		if src.kind == "npc" and not src.side then src.side = SIDES[src.id] end
+	end
+end
+
+-- The catalog without what nobody sells in Forever (ns.NotSold), but for what you
+-- saw at a vendor's (prices: RecipeAssistantPrices). Once, before it is read.
+local notSold = {}   -- items that teach those left out
+local function DropNotSold(prices)
+	local gone = {}
+	for _, spell in ipairs(ns.NotSold or {}) do gone[spell] = true end
+	for _, list in pairs(ns.Catalog or {}) do
+		for i = #list, 1, -1 do
+			local r = list[i]
+			if gone[r.spell] and not (r.teach and prices[r.teach]) then
+				if r.teach then notSold[r.teach] = true end
+				table.remove(list, i)
+			end
+		end
+	end
+end
+
 -- QuestieDB's helpers (Reagents.lua), when it is installed
 local function QDB()
 	local q = ns.QDB
@@ -490,6 +522,48 @@ function RA.RecipeDetails(spell)
 	return e.recipe, e.prof, (not ok) and id or nil, need
 end
 
+-- Where a recipe comes from, for the profession window's filter: { trainer = true,
+-- quest, drop, vendor }, those for your side. A drop is whatever else holds it too:
+-- a chest, a catch, a pocket. Empty: one you have from the start, or not known.
+local origins = {}
+function RA.RecipeOrigins(spell)
+	if origins[spell] then return origins[spell] end
+	Index()
+	local e, out = bySpell[spell], {}
+	local facts, faction = (ns.RecipeSources or {})[spell] or {}, UnitFactionGroup("player")
+	local function Mine(list)
+		if not list then return true end
+		for _, index in ipairs(list) do
+			local src = (ns.Sources or {})[index]
+			if src and (src.side == nil or src.side == faction) then return true end
+		end
+		return false
+	end
+	local function MyQuest()
+		if not facts.quests then return true end
+		for _, quest in ipairs(facts.quests) do
+			for _, alt in ipairs(quest.alternatives or {}) do
+				if not alt.sides then return true end
+				for _, side in ipairs(alt.sides) do if side == faction then return true end end
+			end
+		end
+		return false
+	end
+	for _, kind in ipairs(e and e.recipe.source or {}) do
+		if kind == "trainer" then out.trainer = Mine(facts.trainers) or nil
+		elseif kind == "vendor" then out.vendor = Mine(facts.vendors) or nil
+		elseif kind == "quest" then out.quest = MyQuest() or nil
+		elseif kind ~= "crafted" then out.drop = true end
+	end
+	for index in pairs(extraSources) do   -- Questie's vendors
+		for _, sold in ipairs(not out.vendor and vendorsOf[index] or {}) do
+			if sold == spell and (extraSources[index].side or faction) == faction then out.vendor = true end
+		end
+	end
+	if faction then origins[spell] = out end
+	return out
+end
+
 -- What of a profession you don't know yet, the lowest skill first, for the
 -- profession window's list (SkillFilter.lua): { spell, skill, status }. Second
 -- value: the skill you can reach now, with one rank more once it is reached.
@@ -605,7 +679,7 @@ function RA.BuildZones(opts)
 							v.recipes = all
 						else
 							v = { name = name, area = AreaName(place.area), map = place.map,
-								x = x, y = y, yards = yards, recipes = recipes, index = index }
+								x = x, y = y, yards = yards, recipes = recipes, index = index, seller = src.id }
 							zone.vendors[#zone.vendors + 1] = v
 							zone.count = zone.count + #recipes
 							if key then stands[key] = v end
@@ -663,6 +737,52 @@ RA.STATUS_COLOR = {
 	now = { 0.25, 1, 0.25 }, skill = { 1, 0.25, 0.25 }, level = { 1, 0.25, 0.25 },
 	rep = { 1, 0.25, 0.25 }, other = { 1, 0.25, 0.25 }, known = { 0.5, 0.5, 0.5 },
 }
+-- How hard a recipe is at your skill, in the game's colours (user, 2026-12-28):
+-- red above it, orange, yellow, green, grey. By the game's own numbers
+-- (ns.RecipeRanks); white where it has none.
+local function Hue(color, r, g, b)
+	if color and color.GetRGB then return { color:GetRGB() } end
+	return { r, g, b }
+end
+local HUE = { orange = Hue(DIFFICULT_DIFFICULTY_COLOR, 1, 0.5, 0.25), yellow = Hue(FAIR_DIFFICULTY_COLOR, 1, 1, 0),
+	green = Hue(EASY_DIFFICULTY_COLOR, 0.25, 0.75, 0.25), grey = Hue(TRIVIAL_DIFFICULTY_COLOR, 0.5, 0.5, 0.5), white = { 1, 1, 1 } }
+local turns   -- by spell: { yellow at, grey at }
+function RA.SkillColor(spell, recipe, prof)
+	if not turns then
+		turns = {}
+		for id, yellow, grey in (ns.RecipeRanks or ""):gmatch("(%d+)=(%d+)%-(%d+)") do
+			turns[tonumber(id)] = { tonumber(yellow), tonumber(grey) }
+		end
+	end
+	local have, at = RA.Skills()[prof], turns[spell]
+	if not have or recipe.skill and recipe.skill > have.rank then return RA.STATUS_COLOR.skill end
+	if not at then return HUE.white end
+	return (have.rank >= at[2] and HUE.grey) or (have.rank >= (at[1] + at[2]) / 2 and HUE.green)
+		or (have.rank >= at[1] and HUE.yellow) or HUE.orange
+end
+-- Its name: that colour too, but red while you can't learn it, for whatever reason.
+-- One that would no longer raise your skill is grey all the same (user, 2026-12-28).
+function RA.RecipeColor(r)
+	local c = RA.SkillColor(r.spell, r.recipe, r.prof)
+	if c ~= HUE.grey and r.status ~= "now" and r.status ~= "known" then return RA.STATUS_COLOR[r.status] end
+	return c
+end
+-- That colour by its name in HUE, "red" for what can't be learned yet; "white":
+-- the game's numbers for it are not known.
+RA.HUE = HUE
+function RA.RecipeHue(r)
+	local c = RA.RecipeColor(r)
+	for name, hue in pairs(HUE) do if hue == c then return name end end
+	return "red"
+end
+-- A character's level it asks for: red above yours, else as a quest's.
+function RA.LevelColor(level)
+	local over = level - (UnitLevel("player") or 0)
+	if over > 0 then return RA.STATUS_COLOR.level end
+	local range = C_QuestLog and C_QuestLog.GetTrivialRange and C_QuestLog.GetTrivialRange()
+		or GetQuestGreenRange and GetQuestGreenRange() or 10
+	return over >= -2 and HUE.yellow or -over <= range and HUE.green or HUE.grey
+end
 -- A level of a profession as text: red while yours is lower, or you don't have
 -- the profession (user, 2026-12-28); reached: as the text around it.
 function RA.LevelText(prof, level, text)
@@ -821,7 +941,9 @@ end
 
 -- Where an item drops: { { map, name, here, continent, minLevel, maxLevel,
 -- yards, mobs = { { npc, name, lo, hi, rank, rate, map, x, y, yards } } } },
--- your zone first, then the nearest; every mob (user, 2026-12-13).
+-- your zone first, then the nearest; every mob (user, 2026-12-13). In a dungeon
+-- (entrance, on the zone and its mobs) the place is the way in nearest to you
+-- (user, 2026-12-28: "where is Where, and the distance?").
 function RA.DropPlaces(item)
 	local q = QDB()
 	local npcs = DropMobs(q, item)
@@ -878,9 +1000,12 @@ function RA.DropPlaces(item)
 			local areaName = AreaName(area)
 			if areaName then
 				local zone = ZoneFor("a" .. tostring(area), nil, areaName)
-				local inside = DUNGEON_CONTINENT[area] or ZoneInName(areaName)
+				local door = q.Nearest(q.Doors(area), pInst, pa, pb) or {}
+				local inside = DUNGEON_CONTINENT[area] or door[1] or ZoneInName(areaName)
 				if inside and not zone.continent then zone.continent = ContinentName(inside) end
-				zone.mobs[#zone.mobs + 1] = { npc = m.npc, name = name, lo = m.lo, hi = m.hi, rank = rank, rate = rate }
+				zone.entrance, zone.yards = door[1] ~= nil, door[4]
+				zone.mobs[#zone.mobs + 1] = { npc = m.npc, name = name, lo = m.lo, hi = m.hi, rank = rank, rate = rate,
+					map = door[1], x = door[2], y = door[3], yards = door[4], entrance = zone.entrance }
 			end
 		end
 	end
@@ -919,7 +1044,7 @@ local function NearestSource(list)
 				local x, y, yards = NearestPin(place, pInst, pa, pb)
 				if x and (not best or (yards and (not best.yards or yards < best.yards))) then
 					best = { name = RA.SourceName(src), area = AreaName(place.area), map = place.map,
-						x = x, y = y, yards = yards }
+						x = x, y = y, yards = yards, seller = src.id }
 				end
 			end
 		end
@@ -937,14 +1062,27 @@ local function PlaceOrder(a, b)
 	return false
 end
 
+-- The way in to a dungeon, by its area, for a trainer inside (user, 2026-12-28: a
+-- click on Annora showed nothing on the map). Uldaman's back door, in the east of
+-- the Badlands: she is much nearer to it than to the front one (44.6, 12.1).
+local ENTRANCE = { [1337] = { map = 1418, pins = { 65.2, 43.5 } } }
+
 -- The first of these sources (your faction's) that has no coordinates, being in
--- a dungeon: its name and the dungeon's, nothing more (user, 2026-12-28: Annora
--- in Uldaman, the row was empty): { name, zone }, or nil.
+-- a dungeon: its name, the dungeon's (user, 2026-12-28: Annora in Uldaman, the row
+-- was empty) and, where known, the way in: { name, zone, entrance = true, map, x, y,
+-- yards, continent }, or nil.
 local function Unplaced(list)
 	for _, index in ipairs(type(list) == "table" and list or {}) do
 		local src = (ns.Sources or {})[index]
 		local place = src and (src.side == nil or src.side == UnitFactionGroup("player")) and (src.places or {})[1]
-		if place and not place.map then return { name = RA.SourceName(src), zone = AreaName(place.area) } end
+		if place and not place.map then
+			local where, door = { name = RA.SourceName(src), zone = AreaName(place.area) }, ENTRANCE[place.area]
+			if door then
+				where.entrance, where.map, where.continent = true, door.map, ContinentName(door.map)
+				where.x, where.y, where.yards = NearestPin(door, RA.PlayerWorld())
+			end
+			return where
+		end
 	end
 end
 
@@ -1043,27 +1181,6 @@ function RA.NextRank(prof) return RA.Ranks(prof)[1] end
 function RA.RankSources(rank)
 	if rank.list then return AllSources(rank.list) end
 	return { rank.where }
-end
-
--- How many of the profession's recipes a trainer teaches you now: not known,
--- skill, level and reputation enough (user, 2026-12-21: in the Trainer head).
-function RA.TrainerNow(prof)
-	if not prof then return 0 end
-	Index()
-	local skillsNow = RA.Skills()
-	if not skillsNow[prof] then return 0 end
-	local knownRank = KnownRanks(skillsNow)
-	local faction = UnitFactionGroup("player")
-	local n = 0
-	for _, recipe in ipairs((ns.Catalog or {})[prof] or {}) do
-		local trainer = false
-		for _, s in ipairs(recipe.source or {}) do if s == "trainer" then trainer = true end end
-		if trainer and not recipe.rank and not OtherSpec(recipe) and (not recipe.faction or recipe.faction == faction)
-			and RecipeStatus(recipe, prof, skillsNow, knownRank[prof]) == "now" then
-			n = n + 1
-		end
-	end
-	return n
 end
 
 -- ------------------------------------------------------------ quests
@@ -1168,7 +1285,8 @@ function RA.MapPoints(kind, on)
 	if kind ~= "quests" then
 		for _, zone in ipairs(RA.BuildZones({ all = true, hideKnown = true, from = kind, on = on })) do
 			for _, v in ipairs(zone.vendors) do
-				Add({ name = v.name, area = v.area, map = v.map, zone = zone.map, x = v.x, y = v.y, recipes = v.recipes })
+				Add({ name = v.name, area = v.area, map = v.map, zone = zone.map, x = v.x, y = v.y, recipes = v.recipes,
+					seller = v.seller })
 			end
 		end
 		return out
@@ -1258,7 +1376,7 @@ function RA.WhereFrom(spell, most)
 			local mob = zone.mobs[1]
 			if #list >= most then break end
 			list[#list + 1] = { kind = "drop", name = mob.name, zone = zone.name, map = mob.map, x = mob.x, y = mob.y,
-				yards = mob.yards, continent = zone.continent, rate = mob.rate }
+				yards = mob.yards, continent = zone.continent, rate = mob.rate, entrance = mob.entrance }
 		end
 	end
 	for i = #list, most + 1, -1 do list[i] = nil end
@@ -1289,7 +1407,8 @@ end
 -- The database has none (its cost is a trainer's fee), so: the price seen at
 -- a vendor's window, kept for all your characters; till then four times what
 -- a vendor pays for it (as the old recipes go), marked as a guess. A recipe
--- only a trainer has: his fee.
+-- only a trainer has: his fee. Not all are sold for gold: what else he asks is
+-- always named (user, 2026-12-28).
 local asked = {}   -- items whose info the client was asked for
 -- The character level a recipe asks for: to learn it, or to use what it
 -- makes (the made item's "Requires Level"), the higher; nil when none or
@@ -1311,13 +1430,46 @@ function RA.UseLevel(recipe)
 	return level > 1 and level or nil
 end
 
-function RA.Price(recipe)
+-- { { item, how many }, ... } he asks for it, or nil; second: gold on top. seller:
+-- the vendor, where two ask differently; none given: the least.
+local function Barter(id, seller, seen)
+	local known = ns.RecipeBarter and ns.RecipeBarter[id]
+	if known and (known[seller or 0] or type(seen) ~= "string") then
+		return { { known[1], known[seller or 0] or known[2] } }
+	end
+	if type(seen) ~= "string" then return end
+	local goods = {}
+	for n, item in seen:gmatch("(%d+)x(%d+)") do goods[#goods + 1] = { tonumber(item), tonumber(n) } end
+	return goods[1] and goods or nil, tonumber(seen:match("^(%d+);"))
+end
+
+-- Such goods as text: "8" and the item's icon; names: its name too.
+function RA.GoodsText(goods, names)
+	local parts = {}
+	for i, g in ipairs(goods) do
+		local icon = C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(g[1])
+		local name = (names or not icon) and ((C_Item and C_Item.GetItemInfo) or GetItemInfo)(g[1])
+		parts[i] = g[2] .. (icon and ("|T%s:0:0:2:0|t"):format(icon) or "") .. (name and " " .. name or "")
+	end
+	return table.concat(parts, " + ")
+end
+
+-- copper, sure, Merchant's Favor, goods (Barter): what it costs, in what
+local buy
+function RA.Price(recipe, seller)
 	if recipe.merchantFavor then return nil, true, recipe.merchantFavor end
 	if TrainerOnly(recipe) then return recipe.cost, true end
 	local id = recipe.teach
 	if not id then return nil end
 	local seen = type(RecipeAssistantPrices) == "table" and RecipeAssistantPrices[id]
-	if seen then return seen, true end
+	if type(seen) == "number" then return seen, true end
+	local goods, gold = Barter(id, seller, seen)
+	if goods then return gold, true, nil, goods end
+	if not buy then
+		buy = {}
+		for item, copper in (ns.RecipeBuy or ""):gmatch("(%d+)=(%d+)") do buy[tonumber(item)] = tonumber(copper) end
+	end
+	if buy[id] then return buy[id], false end
 	local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 	local sell = getInfo and select(11, getInfo(id))
 	if type(sell) == "number" and sell > 0 then return sell * 4, false end
@@ -1343,12 +1495,29 @@ function ns.MerchantItem(i)
 	if ok then return price, numAvailable end
 end
 
+-- The items he asks for it besides gold, as they are remembered: "gold;8x274030";
+-- nil: none, or not all of them items.
+local function MerchantGoods(i, price)
+	if type(GetMerchantItemCostInfo) ~= "function" or type(GetMerchantItemCostItem) ~= "function" then return end
+	local ok, count = pcall(GetMerchantItemCostInfo, i)
+	if not ok or type(count) ~= "number" or count < 1 then return end
+	local parts = {}
+	for k = 1, count do
+		local fine, _, n, link = pcall(GetMerchantItemCostItem, i, k)
+		local item = fine and type(link) == "string" and link:match("item:(%d+)")
+		if not item or type(n) ~= "number" or n < 1 then return end
+		parts[k] = ("%dx%s"):format(n, item)
+	end
+	return (type(price) == "number" and price > 0 and ("%d;"):format(price) or "") .. table.concat(parts, " ")
+end
+
 -- the open vendor's prices, for the recipes in the database
 local teaches
 local function ScanMerchant()
 	if type(RecipeAssistantPrices) ~= "table" or not GetMerchantNumItems then return end
 	if not teaches then
 		teaches = {}
+		for id in pairs(notSold) do teaches[id] = true end   -- seen there after all: back at the next login
 		for _, list in pairs(ns.Catalog or {}) do
 			for _, recipe in ipairs(list) do
 				if recipe.teach then teaches[recipe.teach] = true end
@@ -1361,7 +1530,8 @@ local function ScanMerchant()
 		local id = link and tonumber(link:match("item:(%d+)"))
 		if id and teaches[id] then
 			local price = ns.MerchantItem(i)
-			if type(price) == "number" and price > 0 and RecipeAssistantPrices[id] ~= price then
+			price = MerchantGoods(i, price) or price
+			if (type(price) == "string" or type(price) == "number" and price > 0) and RecipeAssistantPrices[id] ~= price then
 				RecipeAssistantPrices[id] = price
 				changed = true
 			end
@@ -1423,6 +1593,7 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 		RA.db.rankShut, RA.db.recipeShut, RA.db.questShut, RA.db.dropShut = nil, nil, nil, nil
 		RA.db.hideKnown = true   -- always, no longer an option (user, 2026-12-24)
 		RecipeAssistantPrices = type(RecipeAssistantPrices) == "table" and RecipeAssistantPrices or {}
+		DropNotSold(RecipeAssistantPrices)
 		-- Turned off in its options (user, 2026-12-24): no event is followed
 		-- and nothing is hooked or shown but the options page, to turn it on.
 		if RA.db.disabled then

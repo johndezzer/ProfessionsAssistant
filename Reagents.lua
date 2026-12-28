@@ -361,6 +361,32 @@ local function Nearest(points, pInst, pa, pb)
 	return best
 end
 
+-- The ways into a dungeon, by its area, as spawns: { { map, x, y }, ... }; empty for
+-- what is none. QuestieDB's, as the spawns.
+local doors, doorsOf = nil, {}
+local function Doors(area)
+	if not area then return {} end
+	if doorsOf[area] then return doorsOf[area] end
+	if not doors then
+		local db = DB()
+		local zdb = db and db.Support and db.Support.Get and db.Support.Get("ZoneDB")
+		local all = zdb and zdb.private and zdb.private.dungeons
+		if type(all) ~= "table" then return {} end
+		doors = {}
+		for id, d in pairs(all) do
+			for _, other in ipairs(type(d[2]) == "table" and d[2] or {}) do doors[other] = doors[other] or d[4] end
+		end
+		for id, d in pairs(all) do doors[id] = d[4] end   -- its own before another's
+	end
+	local out = {}
+	for _, at in ipairs(type(doors[area]) == "table" and doors[area] or {}) do
+		local map = MapOf(at[1])
+		if map and at[2] and at[3] and not TheirCity(map) then out[#out + 1] = { map, at[2], at[3] } end
+	end
+	doorsOf[area] = out
+	return out
+end
+
 -- One spawn per zone: the middle one of its list.
 local EXACT = 10   -- mobs measured spawn by spawn, after the rough pass
 local function Rough(points)
@@ -1027,6 +1053,192 @@ local function Opaque(tip)
 	if tip.NineSlice and tip.NineSlice.SetBorderColor then tip.NineSlice:SetBorderColor(0.76, 0.54, 0.16, 1) end
 end
 
+-- The coins of a column under each other, gold, silver, copper, in every table of
+-- ours (user, 2026-12-28: not each sum just at the right). Each coin with its number
+-- is a text of its own, ending at a place of its own from the cell's right edge: in
+-- one text, with gaps in it, they were off by a few pixels, as the game does not
+-- draw a gap as wide as it says (user, 2026-12-28: "why do the coins float?"). A
+-- place has the room of two digits, the widest ones: "1 8", not "1 08". A lesser
+-- coin that is not there is a 0, down to the copper.
+-- A cell must end at its column's right edge; its text is the last coin's, the
+-- others hang on it and go as it does, until it is given another text.
+local UNITS = { "Gold", "Silver", "Copper" }
+local coined = setmetatable({}, { __mode = "k" })   -- cell -> { text, width, used, parts }
+local ruler
+local twoWide = {}   -- by font: the widest two digits
+local function Ruler(of)
+	if not ruler then
+		ruler = UIParent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+		ruler:Hide()
+	end
+	local file, size, flags = of:GetFont()
+	if file then ruler:SetFont(file, size, flags) end
+	local function W(text)
+		ruler:SetText(text)
+		return ruler:GetStringWidth()
+	end
+	local key = ("%s %s %s"):format(tostring(file), tostring(size), tostring(flags))
+	if not twoWide[key] then
+		local most = 0
+		for d = 0, 9 do most = math.max(most, W(d .. d)) end
+		twoWide[key] = most
+	end
+	return W, twoWide[key]
+end
+-- A sum's numbers and coins, what is before them (a minus, goods) and its colour.
+local function Split(text)
+	if not (text and text:find("MoneyFrame", 1, true)) then return end
+	local sum, from, to = { icon = {} }, nil, nil
+	for i, unit in ipairs(UNITS) do
+		local a, b, n, icon = text:find("(%d+)(|T[^|]-UI%-" .. unit .. "Icon[^|]*|t)")
+		if a then
+			from, to = from or a, b
+			sum.lead = sum.lead or i
+			sum[i], sum.icon[i] = n, icon
+		end
+	end
+	if not from then return end
+	sum.before, sum.after = text:sub(1, from - 1), text:sub(to + 1)
+	local color, rest = sum.before:match("^(|c%x%x%x%x%x%x%x%x)(.*)$")
+	if color and sum.after == "|r" then sum.color, sum.before, sum.after = color, rest, "" end
+	return sum
+end
+-- The column's sums by its texts, its coins, and how far from the right each ends.
+local function Plan(texts, of)
+	local sums, icon, any = {}, {}, false
+	for k, text in ipairs(texts) do
+		local sum = Split(text)
+		sums[k] = sum or false
+		for i, coin in pairs(sum and sum.icon or {}) do icon[i], any = coin, true end
+	end
+	if not any then return end
+	for i = 2, #UNITS do
+		icon[i] = icon[i] or icon[i - 1] and icon[i - 1]:gsub("UI%-%a+Icon", "UI-" .. UNITS[i] .. "Icon") or nil
+	end
+	local W, two = Ruler(of)
+	local at, last, x = {}, nil, 0
+	for i = #UNITS, 1, -1 do
+		if icon[i] then
+			at[i], last = x, last or i
+			x = x + two + W("00" .. icon[i]) - W("00") + W("0 0") - W("00")
+		end
+	end
+	local function Text(sum, i)
+		local text = (i == sum.lead and sum.before or "") .. (sum[i] or "0") .. icon[i] .. (i == last and sum.after or "")
+		return sum.color and sum.color .. text .. "|r" or text
+	end
+	local function Width(sum) return at[sum.lead] + W(Text(sum, sum.lead)) end
+	return sums, at, last, Text, Width, W
+end
+-- The coins beside a cell's own text as that is now: shown, font, colour, scale.
+local function Follow(fs)
+	local c = coined[fs]
+	if c.used == 0 and c.off then return end
+	local on = c.used > 0 and fs:IsShown()
+	local scale = fs.GetTextScale and fs:GetTextScale() or 1
+	for k, p in ipairs(c.parts) do
+		p:SetShown(on and k <= c.used)
+		if on and k <= c.used then
+			local font = fs:GetFontObject()
+			if font then p:SetFontObject(font) else p:SetFont(fs:GetFont()) end
+			if p.SetTextScale then p:SetTextScale(scale) end
+			p:SetTextColor(fs:GetTextColor())
+			p:ClearAllPoints()
+			p:SetPoint("RIGHT", fs, "RIGHT", -c.at[k] * scale, 0)
+		end
+	end
+	c.off = c.used == 0
+end
+local setting = false   -- a cell's text is being set by LineCoins itself
+local function Coined(fs)
+	local c = coined[fs]
+	if c then return c end
+	c = { used = 0, parts = {}, at = {} }
+	coined[fs] = c
+	hooksecurefunc(fs, "SetText", function()
+		if setting then return end
+		c.text, c.width, c.used = nil, nil, 0
+		Follow(fs)
+	end)
+	for _, how in ipairs({ "Show", "Hide", "SetShown", "SetTextColor", "SetFontObject", "SetFont", "SetTextScale" }) do
+		if fs[how] then hooksecurefunc(fs, how, function() Follow(fs) end) end
+	end
+	return c
+end
+-- A column's cells, all of one font. texts: others of the same column, not shown now.
+function R.LineCoins(cells, texts)
+	if not cells[1] then return end
+	local all = {}
+	for k, fs in ipairs(cells) do all[k] = coined[fs] and coined[fs].text or fs:GetText() or "" end
+	for _, text in ipairs(texts or {}) do all[#all + 1] = text end
+	local sums, at, last, Text, Width = Plan(all, cells[1])
+	if not sums then return end
+	for k, fs in ipairs(cells) do
+		local sum = sums[k]
+		if sum then
+			local c = Coined(fs)
+			c.text, c.width, c.used = all[k], Width(sum), 0
+			for i = sum.lead, last - 1 do
+				if at[i] then
+					c.used = c.used + 1
+					local p = c.parts[c.used]
+					if not p then
+						p = fs:GetParent():CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+						local layer, level = fs:GetDrawLayer()
+						if layer then p:SetDrawLayer(layer, level) end
+						p:SetWordWrap(false)
+						p:SetJustifyH("RIGHT")
+						c.parts[c.used] = p
+					end
+					c.at[c.used] = at[i]
+					p.sum = Text(sum, i)
+				end
+			end
+			setting = true
+			fs:SetText(Text(sum, last))
+			setting = false
+			c.off = false
+			Follow(fs)
+			for n = 1, c.used do c.parts[n]:SetText(c.parts[n].sum) end   -- its font is there now
+		end
+	end
+end
+function R.HasCoins(fs) return coined[fs] ~= nil and coined[fs].width ~= nil end
+-- How wide a cell's text is, with the coins beside it.
+function R.CellW(fs)
+	local c = coined[fs]
+	if c and c.width then return c.width * (fs.GetTextScale and fs:GetTextScale() or 1) end
+	return fs:GetStringWidth() or 0
+end
+-- How wide a column of such texts will be. of: a text in its font.
+function R.CoinsW(texts, of)
+	local sums, _, _, _, Width, W = Plan(texts, of)
+	local most = 0
+	if not sums then W = Ruler(of) end
+	for k, text in ipairs(texts) do
+		most = math.max(most, sums and sums[k] and Width(sums[k]) or W(text))
+	end
+	return math.ceil(most)
+end
+
+-- Each column's width, its coins lined up; the table's width back.
+local function Columns(t)
+	local total, n = 0, #t.heads
+	for ci = 1, n do
+		local w = 0
+		for li = 1, #t.lines do w = math.max(w, R.CellW(t.made[li][ci])) end
+		t.widths[ci] = w
+		total = total + w + (ci < n and GAP or 0)
+	end
+	t.need = total + PADX * 2
+	return t.need
+end
+-- column ci's cells of a table, its head's not, added to cells
+local function Under(t, ci, cells)
+	for li = 2, #t.lines do cells[#cells + 1] = t.made[li][ci] end
+	return cells
+end
+
 -- Measure: the cells made, each column's width; the table's width back.
 local function Measure(tip, t)
 	local lines = { t.heads }
@@ -1040,15 +1252,12 @@ local function Measure(tip, t)
 			fs:SetText(text)
 			if li == 1 then fs:SetTextColor(1, 0.80, 0.39) elseif ci == 1 then fs:SetTextColor(1, 1, 1)
 			else fs:SetTextColor(0.85, 0.85, 0.85) end
-			widths[ci] = math.max(widths[ci] or 0, fs:GetStringWidth())
 			made[li][ci] = fs
 		end
 	end
 	t.lines, t.made, t.widths = lines, made, widths
-	local total = 0
-	for ci = 1, #t.heads do total = total + widths[ci] + (ci < #t.heads and GAP or 0) end
-	t.need = total + PADX * 2
-	return t.need
+	for ci = 1, #t.heads do R.LineCoins(Under(t, ci, {})) end
+	return Columns(t)
 end
 
 -- The tooltip as wide as the table, inset at each side, and no more. The game
@@ -1365,6 +1574,24 @@ R.Spawns = Spawns
 R.Levels = Levels
 R.Get = Get
 
+-- A link to where one can go: the line of chat being written, the auction house's
+-- search, else a new line of chat (user, 2026-12-28: "goes neither into the chat nor
+-- the auction"). The game itself puts only an item's into the search, not an
+-- enchant's (its name goes there then), and opens no line of chat.
+-- tried: the game has had its go already.
+function R.Link(link, name, tried)
+	local Insert = ChatFrameUtil and ChatFrameUtil.InsertLink or ChatEdit_InsertLink
+	if not tried and link and Insert and Insert(link) then return end
+	-- Auctionator's own tab has searched for it by now
+	if AuctionatorShoppingFrame and AuctionatorShoppingFrame:IsVisible() then return end
+	local ah = AuctionHouseFrame
+	if name and ah and ah:IsVisible() and ah.SetSearchText and ah:SetSearchText(name) then return end
+	local Open = ChatFrameUtil and ChatFrameUtil.OpenChat or ChatFrame_OpenChat
+	if not (link and Insert and Open) then return end
+	Open()   -- what was written there stays
+	Insert(link)
+end
+
 -- Alt-click: the map opened there, the source's spawns on it (a drop: the
 -- table's mobs in their colours); the same item again, or a
 -- right-click on a dot: they go.
@@ -1676,13 +1903,15 @@ local COIN = {
 	s = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:2:0|t",
 	c = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:2:0|t",
 }
-local function Coins(copper)
+-- whole: with the 0s after its first coin
+local function Coins(copper, whole)
 	copper = math.floor(copper + 0.5)
 	local g, sv, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
 	local out = {}
 	if g > 0 then out[#out + 1] = g .. COIN.g end
-	if sv > 0 then out[#out + 1] = sv .. COIN.s end
-	if c > 0 and g == 0 then out[#out + 1] = c .. COIN.c end
+	if sv > 0 or whole and g > 0 then out[#out + 1] = sv .. COIN.s end
+	-- also from a gold on: a 0 there is a 0 (LineCoins)
+	if c > 0 or whole and out[1] then out[#out + 1] = c .. COIN.c end
 	return out[1] and table.concat(out, " ") or ("0" .. COIN.c)
 end
 
@@ -1940,9 +2169,11 @@ local function DrawNode()
 	sell = type(sell) == "number" and sell > 0 and sell or nil
 	if not (sell or ah) then return end
 	tip.raNode = item
-	if sell then tip:AddDoubleLine(T.VENDOR, Coins(sell), 1, 0.82, 0, 1, 1, 1) end
-	if ah then tip:AddDoubleLine(T.AUCTION, Coins(ah), 1, 0.82, 0, 1, 1, 1) end
-	tip:Show()
+	-- a table as the others, in the words of the profession window's
+	local rows = {}
+	if sell then rows[#rows + 1] = { name = T.VENDOR, price = Coins(sell) } end
+	if ah then rows[#rows + 1] = { name = T.AUCTION, price = Coins(ah) } end
+	R.DrawLoot(tip, { heads = { { "name", ns.L.SALE }, { "price", ns.L.FCOL_PRICE } }, rows = rows })
 end
 local function DrawNodeSoon() C_Timer.After(0, function() pcall(DrawNode) end) end
 
@@ -1975,6 +2206,13 @@ local function SameColumns(tip, ts)
 		t.heads = heads
 	end
 	for _, t in ipairs(ts) do Measure(tip, t) end
+	-- the coins of all of them under each other too
+	for ci = 1, #ts[1].heads do
+		local cells = {}
+		for _, t in ipairs(ts) do Under(t, ci, cells) end
+		R.LineCoins(cells)
+	end
+	for _, t in ipairs(ts) do Columns(t) end
 	local n, total = #ts[1].heads, 0
 	for ci = 1, n do
 		local most = 0
@@ -2335,7 +2573,8 @@ end
 
 -- The QuestieDB helpers, shared with Core: the recipes that drop (from
 -- whom, where) and the vendors our data lacks.
-ns.QDB = { DB = DB, Get = Get, MapOf = MapOf, Rate = Rate, Spawns = Spawns, Nearest = Nearest }
+ns.QDB = { DB = DB, Get = Get, MapOf = MapOf, Rate = Rate, Spawns = Spawns, Nearest = Nearest,
+	Doors = Doors }
 
 -- ------------------------------------------------------------ the tabs' data
 -- Farm (user, 2026-12-13): the profession reagents that drop in a zone,

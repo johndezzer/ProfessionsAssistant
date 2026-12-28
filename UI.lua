@@ -16,14 +16,15 @@ local MID = { 0.40, 0.26, 0.08 }   -- a quieter frame: tiles, the search
 -- Rows 12, the heads over them 14 (Look.HEAD; user, 2026-12-28).
 local ROW_H = 18
 local MAIN_W, MAIN_H, LIST_W = 520, 590, 540
+local EDGE = 10   -- from a window's edge to all that is in it, left and right alike (user, 2026-12-28)
 -- The main window grows to its widest table, names and trainers whole
 -- (user, 2026-12-13: "the names don't fit"): innerW is its tables' width now,
 -- needW the widest one asked for while filling.
-local innerW, needW = MAIN_W - 40, 0
+local innerW, needW = MAIN_W - 2 * EDGE, 0
 local measuring = false                         -- filled for the widths alone (Measure)
 local function Need(w) if w and w > needW then needW = w end end
 local HEAD_Y, CAPS_Y, TABS_TOP = 23, 49, 58     -- the middle of the head, of the tabs' captions; the tabs
-local SEARCH_TOP, TOP = 156, 182                -- the search; the table's header line, from the top
+local SEARCH_TOP, TOP = 144, 170                -- the search; the table's header line, from the top
 
 -- Columns of the zone table: key, title, width, right-aligned.
 local COLUMNS = {
@@ -53,7 +54,8 @@ local function TextW(fs)
 	if not fs then return 0 end
 	local t = fs:GetText()
 	if not t or t == "" then return 0 end
-	local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
+	local w = ns.Reagents.HasCoins(fs) and ns.Reagents.CellW(fs)
+		or fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
 	return tonumber(w) or 0
 end
 
@@ -102,15 +104,68 @@ local function Window(name, w, h, icon)
 	return f
 end
 
+-- What scrolls in a window, from edge to edge as all the rest. Its bar is a thin
+-- one over its right end, as the parts' (PartBars), there only when not all fits:
+-- the game's own took 20 off the right side alone (user, 2026-12-28).
 local function ScrollArea(f, top, bottom)
-	local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-	scroll:SetPoint("TOPLEFT", 10, -top)
-	scroll:SetPoint("BOTTOMRIGHT", -30, bottom or 10)
-	scroll.scrollBarHideable = true   -- the game hides its bar by itself when all fits
+	local scroll = CreateFrame("ScrollFrame", nil, f)
+	scroll:SetPoint("TOPLEFT", EDGE, -top)
+	scroll:SetPoint("BOTTOMRIGHT", -EDGE, bottom or 10)
 	local content = CreateFrame("Frame", nil, scroll)
 	content:SetSize(1, 1)
 	scroll:SetScrollChild(content)
-	scroll:SetScript("OnSizeChanged", function(self, w) content:SetWidth(w) end)
+	local bar = CreateFrame("Frame", nil, scroll)
+	bar:SetWidth(4)
+	bar:SetPoint("TOPRIGHT", -1, 0)
+	bar:SetPoint("BOTTOMRIGHT", -1, 0)
+	bar:SetFrameLevel(scroll:GetFrameLevel() + 40)   -- over the rows and the parts' bars
+	bar:SetHitRectInsets(-3, -4, 0, 0)
+	bar:EnableMouse(true)
+	bar:Hide()
+	local track = bar:CreateTexture(nil, "OVERLAY")
+	track:SetAllPoints()
+	track:SetColorTexture(unpack(Look.WELL))
+	local thumb = bar:CreateTexture(nil, "OVERLAY", nil, 1)
+	thumb:SetColorTexture(unpack(Look.BRONZE))
+	thumb:SetWidth(4)
+	local function Sizes()
+		local range, h = scroll:GetVerticalScrollRange() or 0, scroll:GetHeight() or 0
+		return range, h, math.min(h, math.max(20, h * h / math.max(1, h + range)))
+	end
+	local function Lay()
+		local range, h, th = Sizes()
+		bar:SetShown(range > 0.5)
+		if range <= 0.5 then return end
+		thumb:SetHeight(th)
+		thumb:ClearAllPoints()
+		thumb:SetPoint("TOP", 0, -(h - th) * math.min(1, scroll:GetVerticalScroll() / range))
+	end
+	local function To(at)
+		scroll:SetVerticalScroll(math.min(math.max(at, 0), scroll:GetVerticalScrollRange() or 0))
+	end
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", function(self, delta) To(self:GetVerticalScroll() - delta * 3 * ROW_H) end)
+	scroll:SetScript("OnVerticalScroll", Lay)
+	scroll:SetScript("OnScrollRangeChanged", function(self)
+		To(self:GetVerticalScroll())   -- fewer rows now: not past the last
+		Lay()
+	end)
+	scroll:SetScript("OnSizeChanged", function(_, w)
+		content:SetWidth(w)
+		Lay()
+	end)
+	-- held: the thumb's middle goes with the mouse
+	local function Drag()
+		if not IsMouseButtonDown("LeftButton") then bar:SetScript("OnUpdate", nil) return end
+		local range, h, th = Sizes()
+		local _, y = GetCursorPosition()
+		local down = (bar:GetTop() or 0) - y / bar:GetEffectiveScale() - th / 2
+		if h > th then To(down / (h - th) * range) end
+	end
+	bar:SetScript("OnMouseDown", function(_, button)
+		if button == "LeftButton" then bar:SetScript("OnUpdate", Drag) end
+	end)
+	bar:SetScript("OnHide", function() bar:SetScript("OnUpdate", nil) end)
 	f.scroll, f.content, f.rows = scroll, content, {}
 	return scroll, content
 end
@@ -304,9 +359,11 @@ local function RecipeTip(row)
 	local c = RA.STATUS_COLOR[r.status]
 	GameTooltip:AddLine(" ")
 	GameTooltip:AddLine(RA.StatusText(r), c[1], c[2], c[3], true)
-	local copper, _, favor = RA.Price(r.recipe)
+	local copper, _, favor, goods = RA.Price(r.recipe, row.seller)
 	if favor then
 		GameTooltip:AddLine(L.COST_FAVOR:format(favor, RA.Label("MERCHANTS_FAVOR")), 1, 1, 1)
+	elseif goods then
+		GameTooltip:AddLine(L.COST_LINE:format(RA.GoodsText(goods, true) .. (copper and " + " .. UI.Money(copper) or "")), 1, 1, 1)
 	elseif copper then
 		GameTooltip:AddLine(L.COST_LINE:format(UI.Money(copper)), 1, 1, 1)
 	end
@@ -323,7 +380,7 @@ local function LinkRecipe(r)
 		link = (C_Spell and C_Spell.GetSpellLink and C_Spell.GetSpellLink(r.spell))
 			or (GetSpellLink and GetSpellLink(r.spell))
 	end
-	if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
+	ns.Reagents.Link(link, r.name)
 end
 
 local function VendorTip(row)
@@ -373,6 +430,7 @@ local function RankPop(rank, prof)
 	if not w then return end
 	if w.zone then PopRow(L.COL_ZONE, w.zone) end
 	if w.x then
+		if w.entrance then PopRow(L.ENTRANCE, RA.ZoneName(w.map) or "") end
 		PopRow(L.LIST_COL_WHERE, ("%.1f, %.1f"):format(w.x, w.y))
 		local far = w.yards and RA.Distance(w.yards) or w.continent
 		if far then PopRow(L.LIST_COL_DIST, far) end
@@ -381,8 +439,11 @@ end
 
 local function RankWaypoint(rank)
 	local w = rank and rank.where
-	if w and w.x then RA.Waypoint(w.map, w.x, w.y, w.name) end
+	if not (w and w.x) then return end
+	-- in a dungeon: the way in, and the mark says so
+	RA.Waypoint(w.map, w.x, w.y, w.entrance and L.ENTRANCE_TO:format(w.name, w.zone or "?") or w.name)
 end
+ns.RankFrom, ns.RankWaypoint = RankFrom, RankWaypoint   -- the profession window's Recommended (SkillFilter.lua)
 
 -- ------------------------------------------------------------ the grid
 -- Quest Assistant's table look (user, 2026-12-13, its "Quests for you"
@@ -499,6 +560,15 @@ local function Icon(row, tex, x, size)
 	row.indent = x + size + 5
 end
 
+-- The coins of a column under each other (Reagents.lua)
+local function LineCoins(rows, key)
+	local cells = {}
+	for _, row in ipairs(rows) do
+		if not row.head and not row.span and row.cells[key] then cells[#cells + 1] = row.cells[key] end
+	end
+	ns.Reagents.LineCoins(cells)
+end
+
 -- Lays out rows of one column set: keys, in order (the first the names); to
 -- fill total (nil: as wide as the texts). A row with span set is one text
 -- across. extra: key -> a head's text, measured only. Returns the width,
@@ -517,6 +587,7 @@ local function Fit(rows, keys, total, extra, keep)
 			if not row.head and not row.span and TextW(row.cells[key]) > 0 then filled = true end
 		end
 		if filled then keys[#keys + 1] = key end
+		if filled and RIGHT_KEYS[key] then LineCoins(rows, key) end
 	end
 	local w = {}
 	for i, key in ipairs(keys) do
@@ -626,19 +697,28 @@ local function Money(c)
 end
 UI.Money = Money
 
--- A recipe's cost for its cell: in coins, or in Merchant's Favor.
-local function PutCost(row, key, recipe)
-	local copper, _, favor = RA.Price(recipe)
+-- goods (RA.Price, RA.CraftCost), then coins, if any
+local function WithGoods(goods, copper)
+	return RA.GoodsText(goods) .. (copper and " + " .. Money(copper) or "")
+end
+
+-- A recipe's cost for its cell: in coins, in Merchant's Favor, or in the items
+-- its vendor (seller; none: any) asks for it.
+local function PutCost(row, key, recipe, seller)
+	local copper, _, favor, goods = RA.Price(recipe, seller)
 	if favor then Put(row, key, L.COST_FAVOR_SHORT:format(favor), nil, 0.6, 0.8, 1)
+	elseif goods then Put(row, key, WithGoods(goods, copper), nil, 1, 1, 1)
 	elseif copper then Put(row, key, Money(copper), nil, 1, 1, 1) end
 end
 
 -- What one craft of it costs, as in the profession window (user, 2026-12-28:
--- to know what the things ahead will cost to make); a dash: no price known for
--- one of its reagents.
+-- to know what the things ahead will cost to make). A reagent no price is known
+-- for stands before the sum of the rest, how many and its icon: it always takes
+-- something (user, 2026-12-28: not a dash).
 local function PutMake(row, recipe)
-	local copper, unknown = RA.CraftCost(recipe.spell)
+	local copper, unknown, rest, without = RA.CraftCost(recipe.spell)
 	if copper then Put(row, "make", Money(copper), nil, 1, 1, 1)
+	elseif without and without[1] then Put(row, "make", WithGoods(without, rest), nil, 1, 1, 1)
 	elseif unknown then Put(row, "make", "-", nil, 0.5, 0.5, 0.5) end
 end
 
@@ -653,13 +733,20 @@ local function PutDist(row, key, yards, continent, dash)
 	end
 end
 
--- The level a recipe asks for (RA.UseLevel): red above yours, else green
--- (user, 2026-12-13: a skill is one thing, the character's level another).
+-- A recipe's name and the skill it needs, each in its colour (Core.lua).
+local function PutRecipe(row, r)
+	local name, skill = RA.RecipeColor(r), RA.SkillColor(r.spell, r.recipe, r.prof)
+	Put(row, "name", r.name, nil, name[1], name[2], name[3])
+	Put(row, "skill", r.recipe.skill or "", nil, skill[1], skill[2], skill[3])
+end
+
+-- The level a recipe asks for (RA.UseLevel), in its colour for yours (user,
+-- 2026-12-13: a skill is one thing, the character's level another).
 local function PutLevel(row, key, recipe)
 	local lvl = RA.UseLevel(recipe)
 	if not lvl then return end
-	local low = lvl > (UnitLevel("player") or 0)
-	Put(row, key, lvl, nil, low and 1 or 0.25, low and 0.25 or 1, 0.25)
+	local c = RA.LevelColor(lvl)
+	Put(row, key, lvl, nil, c[1], c[2], c[3])
 end
 
 local function LevelText(z)
@@ -712,7 +799,7 @@ local function NextRow(n, y, h, band, f)
 	row:SetPoint("RIGHT", f.content, "RIGHT")
 	row:SetHeight(h)
 	row.sel:Hide()
-	row.vendor, row.recipe = nil, nil
+	row.vendor, row.recipe, row.seller = nil, nil, nil
 	row:SetScript("OnEnter", nil)
 	row:SetScript("OnLeave", nil)
 	row:SetScript("OnClick", nil)
@@ -731,14 +818,13 @@ local function FitList(n, y)
 	-- columns share the room, no bare band beside them (user, 2026-12-13:
 	-- "what is this emptiness")
 	local least = math.max(240, math.ceil(TextW(list.titleText)) + 56)
-	if sum + 40 < least then sum = Fit(rows, list.keys, least - 40) end
+	if sum + 2 * EDGE < least then sum = Fit(rows, list.keys, least - 2 * EDGE) end
 	list.headBand:SetWidth(sum)
-	list:SetWidth(math.max(sum + 40, least))
+	list:SetWidth(math.max(sum + 2 * EDGE, least))
 	HideRowsFrom(list, n + 1)
 	list.content:SetHeight(math.max(1, y))
 	local h = LIST_TOP + LIST_HEAD + math.max(1, y) + 12   -- as high as its rows
 	list:SetHeight(math.min(MAIN_H, h))
-	if list.scroll.ScrollBar then list.scroll.ScrollBar:SetShown(h > MAIN_H) end
 end
 
 -- The zone's recipes by profession: { { prof, name, vendors = { { v, recipes } } } },
@@ -810,12 +896,10 @@ local function FillList()
 					n = n + 1
 					local rr = NextRow(n, y, ROW_H)
 					Icon(rr, RA.RecipeIcon(r), 22, 14)
-					local col = RA.STATUS_COLOR[r.status]
-					Put(rr, "name", r.name, nil, col[1], col[2], col[3])
-					Put(rr, "skill", r.recipe.skill or "", nil, col[1], col[2], col[3])
+					PutRecipe(rr, r)
 					PutLevel(rr, "lvl", r.recipe)
-					PutCost(rr, "cost", r.recipe)   -- (user, 2026-12-28)
-					rr.recipe = r
+					PutCost(rr, "cost", r.recipe, entry.v.seller)   -- (user, 2026-12-28)
+					rr.recipe, rr.seller = r, entry.v.seller
 					rr:SetScript("OnEnter", RecipeTip)
 					rr:SetScript("OnLeave", GameTooltip_Hide)
 					rr:SetScript("OnClick", function(self)
@@ -999,6 +1083,7 @@ local function MainRow(i, y, h, stripe, band)
 	row:SetPoint("RIGHT", main.content, "RIGHT")
 	row:SetHeight(h)
 	row.sel:Hide()
+	if row.skillHit then row.skillHit:Hide() end
 	row.zone, row.rec, row.recipe, row.isDrop, row.out = nil, nil, nil, nil, nil
 	row:EnableMouseWheel(false)
 	row:SetScript("OnMouseWheel", nil)
@@ -1148,12 +1233,13 @@ local function FillItems(kind, keys, heads, list, cells, click, sort, halves)
 	main.empty:Hide()
 end
 
-local function Money(v) return v and ns.Reagents.Coins(v) or "" end
+-- to the copper, also from a gold on: a 0 there is a 0 (LineCoins)
+local function Money(v) return v and UI.Money(math.floor(v + 0.5)) or "" end
 local function Many(n) return n and { "\195\151" .. n, 0.6, 0.6, 0.6 } or "" end
 local function Gain(v)
 	if not v then return "" end
-	if v >= 0 then return { ns.Reagents.Coins(v), 0.25, 1, 0.25 } end
-	return { "-" .. ns.Reagents.Coins(-v), 1, 0.4, 0.4 }
+	if v >= 0 then return { Money(v), 0.25, 1, 0.25 } end
+	return { "-" .. Money(-v), 1, 0.4, 0.4 }
 end
 
 -- the Farm tab's column, as on the map's list: a click sorts, again the
@@ -1193,7 +1279,8 @@ end
 local function ChooseRecipe(spell, isDrop)
 	chosenRecipe, chosenDrop = spell, isDrop and true or false
 	for _, row in ipairs(main.rows) do
-		row.sel:SetShown(row:IsShown() and type(row.rec) == "table" and spell ~= nil and row.rec.spell == spell
+		-- also on one scrolled out of its part: it is only shown again then
+		row.sel:SetShown((row:IsShown() or row.out) and type(row.rec) == "table" and spell ~= nil and row.rec.spell == spell
 			and (row.isDrop or false) == chosenDrop or false)
 	end
 	FillRecipeList()
@@ -1228,7 +1315,7 @@ local function ToggleZonePart(name)
 	Unchoose()
 	UI.Refresh()
 end
-local partOff, partsByKey, lastFill = {}, {}, nil
+local partOff = {}
 local PartWheel -- below FillRecipes
 
 -- A part of count rows from y = top, most of them shown at once.
@@ -1236,8 +1323,7 @@ local function NewPart(key, count, top, most)
 	local over = math.max(0, count - most)
 	local off = math.min(math.max(partOff[key] or 0, 0), over)
 	partOff[key] = off
-	local pt = { key = key, count = count, off = off, over = over, top = top, most = most }
-	partsByKey[key] = pt
+	local pt = { key = key, count = count, off = off, over = over, top = top, most = most, rows = {} }
 	return pt
 end
 local function Shown(pt, k) return k > pt.off and k <= pt.off + pt.most end
@@ -1245,13 +1331,47 @@ local function RowY(pt, k) return pt.top + (Shown(pt, k) and (k - pt.off - 1) or
 local function Wheel(pt, row)
 	if pt.over == 0 then return end
 	row:EnableMouseWheel(true)
-	row:SetScript("OnMouseWheel", function(_, delta) PartWheel(pt.key, delta) end)
+	row:SetScript("OnMouseWheel", function(_, delta) PartWheel(pt, delta) end)
 end
 local function AddRow(pt, row, k)
 	row.out = not Shown(pt, k)
+	pt.rows[k] = row
 	Wheel(pt, row)
 end
 local function Bottom(pt) return pt.top + math.min(pt.count, pt.most) * ROW_H end
+
+local function PlaceThumb(pt)
+	local h = pt.most * ROW_H
+	local th = math.max(10, math.floor(h * pt.most / pt.count))
+	local ty = math.floor((h - th) * pt.off / pt.over)
+	pt.thumb:ClearAllPoints()
+	pt.thumb:SetPoint("TOPLEFT", 0, -ty)
+	pt.thumb:SetPoint("TOPRIGHT", 0, -ty)
+	pt.thumb:SetHeight(th)
+end
+-- The part scrolled to off: its rows are all filled already, those that come
+-- into it are put in place, the others hidden. Nothing is filled again (user,
+-- 2026-12-28: the game stuttered, every row was at each move of the wheel).
+local function Slide(pt, off)
+	local before = pt.off
+	pt.off, partOff[pt.key] = off, off
+	for k = before + 1, before + pt.most do
+		local row = pt.rows[k]
+		if row and not Shown(pt, k) then
+			row.out = true
+			row:Hide()
+		end
+	end
+	for k = off + 1, off + pt.most do
+		local row = pt.rows[k]
+		if row then
+			row.out = false
+			row:SetPoint("TOPLEFT", 0, -RowY(pt, k))
+			row:Show()
+		end
+	end
+	if pt.thumb then PlaceThumb(pt) end
+end
 
 -- A thin bar at a part's right edge: where its rows shown stand among all.
 -- owner: whose content the rows are on (the window, the zones view's box).
@@ -1273,16 +1393,11 @@ local function PartBars(parts, owner)
 				owner.partBars[used] = bar
 			end
 			bar:SetFrameLevel(owner.content:GetFrameLevel() + 20) -- over the rows
-			local h = pt.most * ROW_H
 			bar:ClearAllPoints()
 			bar:SetPoint("TOPRIGHT", owner.content, "TOPRIGHT", -1, -pt.top)
-			bar:SetHeight(h)
-			local th = math.max(10, math.floor(h * pt.most / pt.count))
-			local ty = math.floor((h - th) * pt.off / pt.over)
-			bar.thumb:ClearAllPoints()
-			bar.thumb:SetPoint("TOPLEFT", 0, -ty)
-			bar.thumb:SetPoint("TOPRIGHT", 0, -ty)
-			bar.thumb:SetHeight(th)
+			bar:SetHeight(pt.most * ROW_H)
+			pt.thumb = bar.thumb
+			PlaceThumb(pt)
 			bar:Show()
 		end
 	end
@@ -1293,21 +1408,20 @@ end
 -- gives it, the nearest first: the zone, where there and how far (user,
 -- 2026-12-13). make(i, y, h, stripe, band) gives a row; in both views.
 -- Its head folds it on a click (user, 2026-12-21: every part there). recipesTab:
--- the Recipes tab's part, else the Zones tab's; in Recipes with how many recipes the trainer
--- teaches you now: "- Trainer (5 now)"; shown for those alone too.
+-- the Recipes tab's part, else the Zones tab's. Ranks only: the trainers' recipes
+-- are among the others, their number not here either (user, 2026-12-28).
 -- Returns the last row's number, the y under it, the rows, the ranks, the part.
 local function RankRows(make, prof, n, y, recipesTab)
 	local rows = {}
 	local ranks = prof and RA.Ranks(prof) or {}
-	local now = recipesTab and RA.TrainerNow and RA.TrainerNow(prof) or 0
-	if #ranks == 0 and now == 0 then return n, y, rows, ranks end
+	if #ranks == 0 then return n, y, rows, ranks end
 	n = n + 1
 	local head = make(n, y, ROW_H + 2, false, "head")
 	head.head = true
 	local shut
 	if recipesTab then shut = openPart ~= "ranks"
 	else shut = zoneOpen ~= "ranks" and not measuring end   -- the width is that of its rows, open or not
-	local title = (shut and "+ " or "- ") .. (now > 0 and L.RHEAD_RANKS_N:format(now) or L.RHEAD_RANKS)
+	local title = (shut and "+ " or "- ") .. L.RHEAD_RANKS
 	for key, word in pairs({ name = title, up = L.RCOL_UPTO, skill = L.RCOL_SKILL, from = L.RCOL_FROM, who = L.RCOL_WHO,
 		zone = L.COL_ZONE, where = L.LIST_COL_WHERE, dist = L.LIST_COL_DIST }) do
 		Put(head, key, word, Look.HEAD, 1, 0.80, 0.39)
@@ -1341,7 +1455,7 @@ local function RankRows(make, prof, n, y, recipesTab)
 		local w = rank.where
 		if w then
 			if w.zone then Put(row, "zone", w.zone) end
-			if w.x then Put(row, "where", Coords(w.x, w.y)) end
+			if w.x then Put(row, "where", (w.entrance and L.ENTRANCE .. " " or "") .. Coords(w.x, w.y)) end
 			PutDist(row, "dist", w.yards, w.continent, true)
 		end
 		row:SetScript("OnEnter", function(self)
@@ -1399,7 +1513,6 @@ function FillRankBox(prof)
 	for _, row in ipairs(rows) do
 		if row.out then row:Hide() end
 	end
-	pt.again = function() FillRankBox(prof) end
 	PartBars({ pt }, box)
 	y = y + PART_GAP
 	main.zoneBar = make(n + 1, y, ROW_H + 2, false, "head")
@@ -1412,9 +1525,142 @@ function FillRankBox(prof)
 	return y + 2
 end
 
+-- ------------------------------------------------------------ by colour
+-- The Recipes tab's colours (user, 2026-12-28): a square for each right of the
+-- search, with how many recipes have it in all the parts; those clicked are the
+-- ones listed, none: all. Kept for the character. A recipe whose colour is not
+-- known (white) stays. A click on the word Skill sorts by colour, the best for
+-- your skill first; until you log out, as the other tables' sorting.
+do   -- a block: a file holds 200 locals
+local COLORS = { "grey", "green", "yellow", "orange", "red" }   -- the squares, from the easiest (user, 2026-12-28)
+local SORTED = { "orange", "yellow", "green", "grey", "red" }   -- the list, by a click on Skill
+local PLACE = { orange = 1, yellow = 2, green = 3, grey = 4, white = 5, red = 6 }
+local byColor = false
+local function Hue(name) return RA.HUE[name] or RA.STATUS_COLOR.skill end   -- red is a status
+local function Ticked()
+	-- at first all but green and grey (user, 2026-12-28)
+	if type(RA.db.listColors) ~= "table" then RA.db.listColors = { orange = true, yellow = true, red = true } end
+	return RA.db.listColors
+end
+function UI.AnyColor() return next(Ticked()) ~= nil end
+
+-- The recipes of a part that are listed, in their order; each colour's number
+-- is added to counts. The widths are measured by all of them.
+function UI.Pick(recs, counts)
+	if not recs or measuring then return recs end
+	local ticked, any, out, place = Ticked(), UI.AnyColor(), {}, {}
+	for i, rec in ipairs(recs) do
+		local hue = RA.RecipeHue(rec)
+		counts[hue] = (counts[hue] or 0) + 1
+		if not any or hue == "white" or ticked[hue] then
+			out[#out + 1] = rec
+			place[rec] = PLACE[hue] * 100000 + i   -- of one colour: as they came, by skill
+		end
+	end
+	if byColor then table.sort(out, function(a, b) return place[a] < place[b] end) end
+	return out
+end
+
+-- The word Skill in an open part's head: a button of its own, the rest of the
+-- head folds the part. Sorted by colour: white, the colours in a line under it.
+function UI.SkillHead(head, open)
+	local cell, hit = head.cells.skill, head.skillHit
+	if not (open and cell and cell:IsShown()) then return end
+	if not hit then
+		hit = CreateFrame("Button", nil, head)
+		hit:SetHeight(ROW_H + 2)
+		Look.Hover(hit)
+		hit.line = {}
+		for i, name in ipairs(SORTED) do
+			hit.line[i] = hit:CreateTexture(nil, "ARTWORK")
+			hit.line[i]:SetHeight(2)
+			Look.Paint(hit.line[i], Hue(name))
+		end
+		hit:SetScript("OnClick", function()
+			byColor = not byColor
+			wipe(partOff)   -- from the top
+			UI.Refresh()
+		end)
+		hit:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(L.RCOL_SKILL, 1, 0.82, 0)
+			GameTooltip:AddLine(L.COLOR_SORT_TIP, 0.5, 0.8, 1, true)
+			GameTooltip:Show()
+		end)
+		hit:SetScript("OnLeave", GameTooltip_Hide)
+		head.skillHit = hit
+	end
+	hit:ClearAllPoints()
+	hit:SetPoint("LEFT", cell, "LEFT", -2, 0)
+	hit:SetPoint("RIGHT", cell, "RIGHT", 2, 0)
+	local w = math.max(4, math.floor(TextW(cell) / #COLORS))
+	for i, t in ipairs(hit.line) do
+		t:SetWidth(w)
+		t:ClearAllPoints()
+		t:SetPoint("BOTTOM", hit, "BOTTOM", (i - (#COLORS + 1) / 2) * w, 1)
+		t:SetShown(byColor)
+	end
+	cell:SetTextColor(unpack(byColor and Look.WHITE or Look.GOLD))
+	hit:Show()
+end
+
+-- The squares, made once with the window.
+function UI.ColorButtons(search)
+	local W, H, GAP, AWAY = 52, 20, 4, 8   -- W: a number of three digits whole
+	local box = CreateFrame("Frame", nil, main)
+	box:SetSize(#COLORS * (W + GAP) - GAP, H)
+	box:SetPoint("LEFT", search, "RIGHT", AWAY, 0)
+	local buttons = {}
+	for i, name in ipairs(COLORS) do
+		local b = CreateFrame("Button", nil, box)
+		b:SetSize(W, H)
+		b:SetPoint("LEFT", (i - 1) * (W + GAP), 0)
+		b.bg = b:CreateTexture(nil, "BACKGROUND")
+		b.bg:SetAllPoints()
+		b.Edge = Look.Edge(b, 0, MID)
+		b.square = b:CreateTexture(nil, "ARTWORK")
+		b.square:SetSize(10, 10)
+		b.square:SetPoint("LEFT", 6, 0)
+		Look.Paint(b.square, Hue(name))
+		b.count = Font(b, "GameFontHighlight")
+		b.count:SetPoint("LEFT", b.square, "RIGHT", 2, 0)
+		b.count:SetPoint("RIGHT", -3, 0)
+		b.count:SetJustifyH("CENTER")
+		Look.Hover(b, 0.15)
+		b:SetScript("OnClick", function()
+			Ticked()[name] = not Ticked()[name] or nil
+			wipe(partOff)
+			UI.Refresh()
+		end)
+		b:SetScript("OnEnter", function(self)
+			local c = Hue(name)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(L.COLOR_NAMES[name], c[1], c[2], c[3])
+			GameTooltip:AddLine(L.COLOR_TIPS[name], 1, 1, 1, true)
+			GameTooltip:AddLine(L.COLOR_CLICK, 0.5, 0.8, 1, true)
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", GameTooltip_Hide)
+		buttons[name] = b
+	end
+	function box.Set(_, counts)
+		local any = UI.AnyColor()
+		for name, b in pairs(buttons) do
+			local on, n = Ticked()[name], counts[name] or 0
+			b.count:SetText(n)
+			b.count:SetTextColor(unpack((on or not any and n > 0) and Look.WHITE or Look.GREY))
+			b.square:SetAlpha((on or not any) and 1 or 0.35)
+			Look.Paint(b.bg, on and Look.PICKED or Look.BUTTON)
+			b.Edge(on and Look.GOLD or MID)
+		end
+	end
+	main.colors = box
+	main.colorsW = AWAY + box:GetWidth()   -- what the search gives up for them
+end
+end
+
 local function FillRecipes(prof, drops, quests)
 	UsePool("recipes")
-	lastFill = { prof, drops, quests }
 	local n, y = 0, 0
 	local rankRows, recipeRows, dropRows, questRows = {}, {}, {}, {}
 	-- Trainer, Recipe, Quest, Drop: at most partRows rows, the rest
@@ -1425,10 +1671,8 @@ local function FillRecipes(prof, drops, quests)
 		parts[#parts + 1] = pt
 		return pt
 	end
-	partsByKey = {}
 	-- the open part; it has nothing for this profession: the first that has
 	local ahead = prof and #RA.Ranks(prof) or 0
-	local taught = prof and RA.TrainerNow and RA.TrainerNow(prof) or 0
 	local has = { ranks = ahead > 0, recipes = #recipes > 0, quests = quests and #quests > 0 or false,
 		drops = drops and #drops > 0 or false }
 	openPart = RA.db.openPart
@@ -1439,7 +1683,7 @@ local function FillRecipes(prof, drops, quests)
 			if has[name] then openPart = name break end
 		end
 	end
-	local heads = (ahead > 0 or taught > 0) and 1 or 0
+	local heads = ahead > 0 and 1 or 0
 	for name, any in pairs(has) do if any and name ~= "ranks" then heads = heads + 1 end end
 	partRows = math.max(5, math.floor((MAIN_H - TOP - 12 - heads * (ROW_H + 2 + PART_GAP)) / ROW_H))
 	local ranks
@@ -1462,9 +1706,7 @@ local function FillRecipes(prof, drops, quests)
 		local row = MainRow(n, RowY(rp, k), ROW_H, k % 2 == 0)
 		AddRow(rp, row, k)
 		Icon(row, RA.RecipeIcon(rec), 4, 14)
-		local col = RA.STATUS_COLOR[rec.status]
-		Put(row, "name", rec.name, nil, col[1], col[2], col[3])
-		Put(row, "skill", rec.recipe.skill or "", nil, col[1], col[2], col[3])
+		PutRecipe(row, rec)
 		PutLevel(row, "lvl", rec.recipe)
 		PutCost(row, "cost", rec.recipe)
 		PutMake(row, rec.recipe)
@@ -1515,15 +1757,13 @@ local function FillRecipes(prof, drops, quests)
 			local row = MainRow(n, RowY(qp, k), ROW_H, k % 2 == 0)
 			AddRow(qp, row, k)
 			Icon(row, RA.RecipeIcon(rec), 4, 14)
-			local col = RA.STATUS_COLOR[rec.status]
-			Put(row, "name", rec.name, nil, col[1], col[2], col[3])
-			Put(row, "skill", rec.recipe.skill or "", nil, col[1], col[2], col[3])
+			PutRecipe(row, rec)
 			PutMake(row, rec.recipe)
 			-- the level you need: to take the quest, or to use what it makes
 			local lvl = math.max(RA.UseLevel(rec.recipe) or 0, rec.level or 0)
 			if lvl > 1 then
-				local low = lvl > (UnitLevel("player") or 0)
-				Put(row, "lvl", lvl, nil, low and 1 or 0.25, low and 0.25 or 1, 0.25)
+				local c = RA.LevelColor(lvl)
+				Put(row, "lvl", lvl, nil, c[1], c[2], c[3])
 			end
 			Put(row, "from", rec.quest)
 			Put(row, "who", rec.where and rec.where.name)
@@ -1568,9 +1808,7 @@ local function FillRecipes(prof, drops, quests)
 			local row = MainRow(n, RowY(dp, k), ROW_H, k % 2 == 0)
 			AddRow(dp, row, k)
 			Icon(row, RA.RecipeIcon(rec), 4, 14)
-			local col = RA.STATUS_COLOR[rec.status]
-			Put(row, "name", rec.name, nil, col[1], col[2], col[3])
-			Put(row, "skill", rec.recipe.skill or "", nil, col[1], col[2], col[3])
+			PutRecipe(row, rec)
 			PutMake(row, rec.recipe)
 			PutLevel(row, "lvl", rec.recipe)
 			Put(row, "mobs", rec.mobs)
@@ -1593,6 +1831,9 @@ local function FillRecipes(prof, drops, quests)
 	if #recipeRows > 0 then Need((Fit(recipeRows, RECIPE_KEYS))) Fit(recipeRows, RECIPE_KEYS, innerW) end
 	if #dropRows > 0 then Need((Fit(dropRows, DROP_KEYS))) Fit(dropRows, DROP_KEYS, innerW) end
 	if #questRows > 0 then Need((Fit(questRows, QUEST_KEYS))) Fit(questRows, QUEST_KEYS, innerW) end
+	for name, rows in pairs({ recipes = recipeRows, quests = questRows, drops = dropRows }) do
+		if rows[1] then UI.SkillHead(rows[1], openPart == name) end
+	end
 	HideRowsFrom(main, n + 1)
 	for i = 1, n do
 		local row = main.rows[i]
@@ -1602,13 +1843,11 @@ local function FillRecipes(prof, drops, quests)
 	main.content:SetHeight(math.max(1, y))
 	main.empty:ClearAllPoints()
 	main.empty:SetPoint("TOP", 0, -(TOP + emptyY + 16))
-	main.empty:SetText(#ranks > 0 and L.TILE_NONE or L.NOTHING)
+	main.empty:SetText(UI.AnyColor() and L.COLORS_NONE or #ranks > 0 and L.TILE_NONE or L.NOTHING)
 	main.empty:SetShown(#recipes == 0 and not (drops and #drops > 0) and not (quests and #quests > 0))
 end
 
-function PartWheel(key, delta)
-	local pt = partsByKey[key]
-	if not pt then return end
+function PartWheel(pt, delta)
 	local off = math.min(math.max(pt.off - delta * PART_STEP, 0), pt.over)
 	if off == pt.off then
 		-- at its end: the window goes on
@@ -1622,14 +1861,7 @@ function PartWheel(key, delta)
 		end
 		return
 	end
-	partOff[key] = off
-	if pt.again then pt.again() return end
-	if not lastFill then return end
-	FillRecipes(lastFill[1], lastFill[2], lastFill[3])
-	for _, row in ipairs(main.rows) do
-		row.sel:SetShown(row:IsShown() and type(row.rec) == "table" and chosenRecipe ~= nil and row.rec.spell == chosenRecipe
-			and (row.isDrop or false) == chosenDrop or false)
-	end
+	Slide(pt, off)
 end
 
 -- Craft: the recipes of the Recipes tab in the same parts, with the same counts
@@ -1671,8 +1903,8 @@ local function CraftRecipes(prof, gen)
 end
 local function CraftRow(e)
 	local cells = CraftCells(e)
-	-- one not learned yet: the skill it needs, green to learn now, else red
-	local c = e.rec.status ~= "known" and RA.STATUS_COLOR[e.rec.status]
+	-- one not learned yet: the skill it needs
+	local c = e.rec.status ~= "known" and RA.SkillColor(e.rec.spell, e.rec.recipe, e.rec.prof)
 	cells.skill = c and { e.rec.recipe.skill or "", c[1], c[2], c[3] } or ""
 	return cells
 end
@@ -1683,7 +1915,6 @@ local function CraftHeads(title)
 end
 local function DrawCraft()
 	UsePool("craft")
-	partsByKey = {}
 	local n, y, open, bars = 0, 0, {}, {}
 	local room = math.max(5, math.floor((MAIN_H - main.tableTop - 12 - #craftParts * (ROW_H + 2 + PART_GAP)) / ROW_H))
 	for i, part in ipairs(craftParts) do
@@ -1703,7 +1934,6 @@ local function DrawCraft()
 		else
 			open[1] = head
 			local pt = NewPart("craft:" .. tostring(RA.db.itemProf) .. ":" .. part.key, #part.list, y, room)
-			pt.again = DrawCraft
 			bars[1] = pt
 			Wheel(pt, head)
 			for k, e in ipairs(part.list) do
@@ -1812,7 +2042,7 @@ function FillRecipeList()
 		n = n + 1
 		local head = NextRow(n, y, ROW_H, true)
 		Icon(head, RA.RecipeIcon(rec), 4, 16)
-		local col = RA.STATUS_COLOR[rec.status]
+		local col = RA.RecipeColor(rec)
 		head.span = true
 		Put(head, "name", rec.name, Look.HEAD, col[1], col[2], col[3])
 		head.recipe = rec
@@ -1852,7 +2082,7 @@ function FillRecipeList()
 				zr.indent = 18
 				Put(zr, "name", zone.name, nil, 1, 1, 1)
 				if zone.minLevel then Put(zr, "lvl", LevelText(zone), nil, LevelColor(zone)) end
-				PutDist(zr, "dist", z.yards)
+				PutDist(zr, "dist", z.yards, zone.continent)
 				y = y + ROW_H
 				for _, v in ipairs(z.vendors) do
 					n = n + 1
@@ -1869,8 +2099,12 @@ end
 
 -- A dropped recipe's mobs on the map: where each spawns, every point, not
 -- one (user, 2026-12-13: "an area, if Questie has an area"); the waypoint
--- at the nearest.
-local function ShowMobs(title, mobs, map, x, y, name)
+-- at the nearest. dungeon: its name, they are inside: only the way in.
+local function ShowMobs(title, mobs, map, x, y, name, dungeon)
+	if dungeon then
+		RA.Waypoint(map, x, y, L.ENTRANCE_TO:format(name, dungeon))
+		return
+	end
 	local dots = {}
 	for _, mob in ipairs(mobs) do
 		local lv = mob.lo > 0 and (mob.lo == mob.hi and tostring(mob.lo) or (mob.lo .. "-" .. mob.hi)) or nil
@@ -1893,7 +2127,7 @@ function FillDropList()
 		n = n + 1
 		local head = NextRow(n, y, ROW_H, true)
 		Icon(head, RA.RecipeIcon(rec), 4, 16)
-		local col = RA.STATUS_COLOR[rec.status]
+		local col = RA.RecipeColor(rec)
 		head.span = true
 		Put(head, "name", rec.name, Look.HEAD, col[1], col[2], col[3])
 		head.recipe = rec
@@ -1930,11 +2164,14 @@ function FillDropList()
 				zr.indent = 18
 				Put(zr, "name", zone.name, nil, 1, 1, 1)
 				if zone.minLevel then Put(zr, "lvl", LevelText(zone), nil, LevelColor(zone)) end
-				PutDist(zr, "dist", zone.yards)
+				-- another continent: its name, as the vendors' (user, 2026-12-28: these were empty)
+				if zone.entrance then Put(zr, "where", L.ENTRANCE) end
+				PutDist(zr, "dist", zone.yards, zone.continent)
+				local inside = zone.entrance and zone.name or nil
 				local first = zone.mobs[1]
 				if first and first.map then
 					zr:SetScript("OnClick", function()
-						ShowMobs(rec.name, zone.mobs, first.map, first.x, first.y, first.name)
+						ShowMobs(rec.name, zone.mobs, first.map, first.x, first.y, first.name, inside)
 					end)
 				end
 				y = y + ROW_H
@@ -1952,10 +2189,10 @@ function FillDropList()
 						Put(mr, "lvl", "?", nil, 0.6, 0.6, 0.6)   -- QuestieDB has no level for it
 					end
 					if mob.rate then Put(mr, "rate", ns.Reagents.Percent(mob.rate)) end
-					if mob.yards then Put(mr, "where", Coords(mob.x, mob.y)) end
-					PutDist(mr, "dist", mob.yards)
+					if mob.x then Put(mr, "where", Coords(mob.x, mob.y)) end
+					PutDist(mr, "dist", mob.yards, zone.continent)
 					if mob.map then
-						mr:SetScript("OnClick", function() ShowMobs(rec.name, { mob }, mob.map, mob.x, mob.y, mob.name) end)
+						mr:SetScript("OnClick", function() ShowMobs(rec.name, { mob }, mob.map, mob.x, mob.y, mob.name, inside) end)
 					end
 					y = y + ROW_H
 				end
@@ -1992,7 +2229,6 @@ local function UsedWindow()
 	else used:SetPoint("TOPLEFT", UIParent, "CENTER", -150, 240) end
 	tinsert(UISpecialFrames, "RecipeAssistantUsed")
 	ScrollArea(used, USED_TOP, 12)
-	used.scroll.scrollBarHideable = true   -- the game hides its bar by itself then
 end
 
 local FillUsed
@@ -2078,18 +2314,17 @@ function FillUsed(again)
 				end)
 			end
 			local pt = NewPart("used" .. g.prof, open and #g.recipes or 0, y, USED_MOST)
-			pt.owner, pt.again = used, function() FillUsed(true) end
+			pt.owner = used
 			parts[#parts + 1] = pt
 			for k, u in ipairs(open and g.recipes or {}) do
 				local r = { spell = u.spell, recipe = u.recipe, prof = g.prof, name = RA.SpellName(u.spell) or "?",
 					status = RA.Status(u.recipe, g.prof) }
-				local row, c = Line(RowY(pt, k)), RA.STATUS_COLOR[r.status]
-				Shade(row, (k - pt.off) % 2 == 0)
+				local row = Line(RowY(pt, k))
+				Shade(row, k % 2 == 0)
 				AddRow(pt, row, k)
 				goes[#goes + 1] = row
 				Icon(row, RA.RecipeIcon(r), 22, 14)
-				Put(row, "name", r.name, nil, c[1], c[2], c[3])
-				Put(row, "skill", u.recipe.skill or "", nil, c[1], c[2], c[3])
+				PutRecipe(row, r)
 				Put(row, "count", u.count)
 				PutCells(row, CraftCells(gains[u.spell]))
 				row.recipe = r
@@ -2116,11 +2351,8 @@ function FillUsed(again)
 	PartBars(parts, used)
 	-- as high as its rows; a scroll bar only when they don't fit
 	local room = MAIN_H - USED_TOP - 12
-	local scrolls = y > room
-	used.scroll:SetPoint("BOTTOMRIGHT", scrolls and -30 or -10, 12)
-	if used.scroll.ScrollBar then used.scroll.ScrollBar:SetShown(scrolls) end
 	used.content:SetSize(w, y)
-	used:SetSize(w + (scrolls and 40 or 20), USED_TOP + math.min(y, room) + 12)
+	used:SetSize(w + 2 * EDGE, USED_TOP + math.min(y, room) + 12)
 end
 
 function UI.ShowUsed(item)
@@ -2142,17 +2374,13 @@ end
 -- ------------------------------------------------------------ profession tiles
 -- Your professions as tiles above the table (user, 2026-12-13): the first
 -- row your main ones (two at most), the second the three secondary ones.
--- Each: icon, name, your skill, how many recipes to learn now (green) and
--- later (red). A click shows only that profession in the table and the
--- list; a click on the chosen one shows all of them again.
+-- Each: icon, name, your skill; how many recipes to learn now and later only
+-- in its tooltip (user, 2026-12-28). A click shows only that profession in the
+-- table and the list; a click on the chosen one shows all of them again.
 local SECONDARY = { 185, 129, 356 }   -- Cooking, First Aid, Fishing
 local IS_SECONDARY = RA.IS_SECONDARY
--- the name and skill above a thin line, what you can learn under it (user,
--- 2026-12-13: the counts under the main things, the tiles narrower)
-local TILE_H, TILE_GAP = 58, 6
--- Farm and Craft: without the recipes to learn (user, 2026-12-28), so much lower,
--- and what is under them so much higher
-local TILE_LESS = 22
+local TILE_H, TILE_GAP = 46, 6
+local TILE_ICON = 30
 local TILES_TOP = 90
 local tiles = {}
 
@@ -2243,27 +2471,13 @@ local function Tile(i)
 	hl:SetColorTexture(0.35, 0.75, 0.85, 0.10)
 	t.hl = hl
 	t.icon = t:CreateTexture(nil, "ARTWORK")
-	t.icon:SetSize(26, 26)
-	t.icon:SetPoint("TOPLEFT", 5, -5)
+	t.icon:SetSize(TILE_ICON, TILE_ICON)
+	t.icon:SetPoint("LEFT", 5, 0)
 	t.name = Look.Big(Font(t, "GameFontNormal"))
-	t.name:SetPoint("TOPLEFT", t.icon, "TOPRIGHT", 7, 0)
+	t.name:SetPoint("TOPLEFT", t.icon, "TOPRIGHT", 7, 3)   -- a gap between the two (user, 2026-12-28)
 	t.skill = Font(t, "GameFontHighlight", 0.75, 0.75, 0.75)
-	t.skill:SetPoint("BOTTOMLEFT", t.icon, "BOTTOMRIGHT", 7, 0)
+	t.skill:SetPoint("BOTTOMLEFT", t.icon, "BOTTOMRIGHT", 7, -3)
 	t.name:SetPoint("RIGHT", -6, 0)
-	local line = t:CreateTexture(nil, "ARTWORK")
-	line:SetHeight(1)
-	line:SetPoint("TOPLEFT", 6, -36)
-	line:SetPoint("TOPRIGHT", -6, -36)
-	line:SetColorTexture(unpack(Look.DIM))
-	t.line = line
-	-- the counts said with their words (user, 2026-12-13: two bare numbers
-	-- "look like random numbers")
-	-- now always on the left, later always at the same place right of it,
-	-- also when one of them is not there (user, 2026-12-13)
-	t.count = Font(t, "GameFontHighlight")
-	t.count:SetPoint("BOTTOMLEFT", 8, 5)
-	t.count2 = Font(t, "GameFontHighlight")
-	t.count2:SetPoint("BOTTOMLEFT", 62, 5)
 	t:SetScript("OnEnter", TileTip)
 	t:SetScript("OnLeave", PopHide)
 	t:SetScript("OnClick", function(self)
@@ -2282,7 +2496,7 @@ end
 -- All in one row, the main professions first (user, 2026-12-13: "not these
 -- stretched sausages, all five in one row"), from edge to edge as the search
 -- under them (user, 2026-12-28: no empty sides).
-local TILE_SIDE, COUNT_GAP = 10, 10
+local TILE_SIDE = 10
 local function FillTiles(stats)
 	local skills = RA.Skills()
 	local ids = {}
@@ -2293,8 +2507,8 @@ local function FillTiles(stats)
 		local v = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
 		return tonumber(v) or 0
 	end
-	-- the texts first: the widest of each decide for all the tiles
-	local titleW, nowW, laterW = 0, 0, 0
+	-- the texts first: the widest decides for all the tiles
+	local titleW = 0
 	for i, prof in ipairs(ids) do
 		local t = Tile(i)
 		t.prof = prof or nil
@@ -2310,19 +2524,7 @@ local function FillTiles(stats)
 		t.rank = rank
 		if rank and rank.capped then t.skill:SetTextColor(ORANGE[1], ORANGE[2], ORANGE[3])
 		else t.skill:SetTextColor(0.75, 0.75, 0.75) end
-		local function said(n, color, word)
-			return n > 0 and (color .. n .. "|r |cff999999" .. word:lower() .. "|r") or ""
-		end
-		local now, later = said(s.now, "|cff40ff40", L.COL_NOW), said(s.later, "|cffff4040", L.COL_LATER)
-		if ITEM_VIEW[View()] then now, later = "", "" end
-		t:SetHeight(TILE_H - (ITEM_VIEW[View()] and TILE_LESS or 0))
-		t.count:SetText(now)
-		t.count2:SetText(later)
-		-- nothing to learn: no line either (user, 2026-12-13); the name and
-		-- skill as high as the others' (user, 2026-12-28)
-		t.line:SetShown(now ~= "" or later ~= "")
 		titleW = math.max(titleW, TW(t.name), TW(t.skill))
-		nowW, laterW = math.max(nowW, TW(t.count)), math.max(laterW, TW(t.count2))
 		-- no recipe to buy: a dim tile that takes no click (user, 2026-12-13:
 		-- "an empty list makes no sense"); its tooltip still tells the rank
 		local live = TileLive(prof, stats)
@@ -2335,28 +2537,21 @@ local function FillTiles(stats)
 		t.Edge(chosen and Look.GOLD or MID)
 		t:Show()
 	end
-	local laterAt = nowW > 0 and nowW + COUNT_GAP or 0
-	local pair = math.ceil(laterAt + laterW)
-	local w = math.ceil(math.max(26 + 7 + titleW, pair)) + 2 * TILE_SIDE
+	local w = math.ceil(TILE_ICON + 7 + titleW) + 2 * TILE_SIDE
 	local gaps = TILE_GAP * (#ids - 1)
-	Need(#ids * w + gaps - 20)   -- the row is 20 wider than the tables: over the scroll bar too
-	w = math.max(w, math.floor((innerW + 20 - gaps) / #ids))
+	Need(#ids * w + gaps)
+	-- not rounded: all the same, the last one ends where the tables do
+	w = math.max(w, (innerW - gaps) / #ids)
 	for i = 1, #ids do
 		local t = tiles[i]
 		t:ClearAllPoints()
-		t:SetPoint("TOPLEFT", 10 + (i - 1) * (w + TILE_GAP), -TILES_TOP)
+		t:SetPoint("TOPLEFT", EDGE + (i - 1) * (w + TILE_GAP), -TILES_TOP)
 		t:SetWidth(w)
-		-- the icon with its two lines in the tile's middle, and the counts'
-		-- pair too: now and later at the same places in every tile, as
-		-- the tiles are as wide (user, 2026-12-13: "centre the texts")
-		local x = math.floor((w - 26 - 7 - math.max(TW(t.name), TW(t.skill))) / 2)
+		-- the icon with its two lines in the tile's middle (user, 2026-12-13:
+		-- "centre the texts")
+		local x = math.floor((w - TILE_ICON - 7 - math.max(TW(t.name), TW(t.skill))) / 2)
 		t.icon:ClearAllPoints()
-		t.icon:SetPoint("TOPLEFT", x, -5)
-		local cx = math.floor((w - pair) / 2)
-		t.count:ClearAllPoints()
-		t.count:SetPoint("BOTTOMLEFT", cx, 5)
-		t.count2:ClearAllPoints()
-		t.count2:SetPoint("BOTTOMLEFT", cx + laterAt, 5)
+		t.icon:SetPoint("LEFT", x, 0)
 	end
 	for j = #ids + 1, #tiles do tiles[j]:Hide() end
 end
@@ -2366,10 +2561,10 @@ end
 -- true when it changed.
 local function Widen(need)
 	local most = (UIParent and UIParent:GetWidth() or 1600) - ((list and list:GetWidth()) or LIST_W) - 120
-	local w = math.floor(math.max(MAIN_W - 40, math.min(need, math.max(MAIN_W - 40, most))) + 0.5)
+	local w = math.floor(math.max(MAIN_W - 2 * EDGE, math.min(need, math.max(MAIN_W - 2 * EDGE, most))) + 0.5)
 	if w == innerW then return false end
 	innerW = w
-	main:SetWidth(w + 40)
+	main:SetWidth(w + 2 * EDGE)
 	main.headBand:SetWidth(w)
 	main.rankBox:SetWidth(w)
 	main.LayTabs()
@@ -2384,7 +2579,6 @@ local function Tall()
 	if not main.pinned then return end
 	local h = math.ceil(main.tableTop + main.content:GetHeight() + (main.empty:IsShown() and 40 or 0) + 12)
 	main:SetHeight(math.min(MAIN_H, h))
-	if main.scroll.ScrollBar then main.scroll.ScrollBar:SetShown(h > MAIN_H) end
 end
 
 -- The width is the widest of every profession's tables in the tab, so
@@ -2471,11 +2665,10 @@ function RefreshOnce()
 	local boxH = view == "zones" and FillRankBox(RA.db.prof) or 0
 	if view ~= "zones" then main.rankBox:Hide() end
 	main.headBand:ClearAllPoints()
-	main.headBand:SetPoint("TOPLEFT", 10, -TOP - boxH + 1)
+	main.headBand:SetPoint("TOPLEFT", EDGE, -TOP - boxH + 1)
 	main.tableTop = view == "zones" and TOP + boxH + (zoneOpen == "zones" and 22 or 0)
-		or TOP - (ITEM_VIEW[view] and TILE_LESS or 0)
-	main.search:SetPoint("TOPLEFT", 15, -SEARCH_TOP + (ITEM_VIEW[view] and TILE_LESS or 0))
-	main.scroll:SetPoint("TOPLEFT", 10, -main.tableTop)
+		or TOP
+	main.scroll:SetPoint("TOPLEFT", EDGE, -main.tableTop)
 	-- the tiles count every profession's recipes, learned or not: counted
 	-- again only when the data or the search changed, not on each move
 	local statsKey = gen .. "|" .. (opts.search or "")
@@ -2502,7 +2695,8 @@ function RefreshOnce()
 	end
 	FillTiles(stats)
 	main.future:SetShown(ITEM_VIEW[view] or false)
-	main.search:SetPoint("RIGHT", -10 - (ITEM_VIEW[view] and main.futureW or 0), 0)
+	main.colors:SetShown(view == "recipes")
+	main.search:SetPoint("RIGHT", -EDGE - (ITEM_VIEW[view] and main.futureW or view == "recipes" and main.colorsW or 0), 0)
 	if view == "farm" or view == "craft" then
 		if list then list:Hide() end
 		if view == "farm" then FillFarm() else FillCraft(gen) end
@@ -2512,10 +2706,12 @@ function RefreshOnce()
 	if view == "recipes" then
 		zones = prof and RA.BuildZones({ all = opts.all or not RA.Skills()[prof], hideKnown = opts.hideKnown,
 			search = opts.search, prof = prof }) or {}
-		recipes = RA.RecipesFrom(zones)
-		local drops = prof and RA.DropRecipes({ prof = prof, hideKnown = opts.hideKnown, search = opts.search })
+		local counts = {}   -- how many of each colour, in all the parts
+		recipes = UI.Pick(RA.RecipesFrom(zones), counts)
+		local drops = UI.Pick(prof and RA.DropRecipes({ prof = prof, hideKnown = opts.hideKnown, search = opts.search }), counts)
 		dropRecs = drops or {}
-		local quests = prof and RA.QuestRecipes({ prof = prof, hideKnown = opts.hideKnown, search = opts.search })
+		local quests = UI.Pick(prof and RA.QuestRecipes({ prof = prof, hideKnown = opts.hideKnown, search = opts.search }), counts)
+		if not measuring then main.colors:Set(counts) end
 		FillRecipes(prof, drops, quests)
 		if measuring then return end
 		-- the one you clicked no longer listed: none
@@ -2655,7 +2851,7 @@ local function Build()
 	if not ok then search = CreateFrame("EditBox", nil, main, "InputBoxTemplate") end
 	search:SetHeight(20)
 	search:SetPoint("TOPLEFT", 15, -SEARCH_TOP)
-	search:SetPoint("RIGHT", -10, 0)
+	search:SetPoint("RIGHT", -EDGE, 0)
 	-- a dark field in a thin frame in place of the game's
 	for _, side in ipairs({ "Left", "Middle", "Right" }) do
 		if type(search[side]) == "table" then search[side]:SetAlpha(0) end
@@ -2675,7 +2871,7 @@ local function Build()
 	-- a second one for its right half (FillTable)
 	local function HeadBand(parent)
 		local band = CreateFrame("Frame", nil, parent)
-		band:SetSize(MAIN_W - 40, 20)
+		band:SetSize(MAIN_W - 2 * EDGE, 20)
 		local bandBg = band:CreateTexture(nil, "BACKGROUND")
 		bandBg:SetAllPoints()
 		bandBg:SetColorTexture(unpack(HEAD_BG))
@@ -2683,14 +2879,14 @@ local function Build()
 		return band
 	end
 	local band = HeadBand(main)
-	band:SetPoint("TOPLEFT", 10, -TOP + 1)
+	band:SetPoint("TOPLEFT", EDGE, -TOP + 1)
 	band.second = HeadBand(band)
 	band.second:Hide()
 	main.headBand = band
 	-- the ranks over the zones table (FillRankBox)
 	local rankBox = CreateFrame("Frame", nil, main)
-	rankBox:SetSize(MAIN_W - 40, 1)
-	rankBox:SetPoint("TOPLEFT", 10, -TOP + 1)
+	rankBox:SetSize(MAIN_W - 2 * EDGE, 1)
+	rankBox:SetPoint("TOPLEFT", EDGE, -TOP + 1)
 	rankBox.content, rankBox.rows = rankBox, {}
 	rankBox:Hide()
 	main.rankBox = rankBox
@@ -2775,9 +2971,9 @@ local function Build()
 	end
 	-- laid out at the window's width, again when it changes (Widen)
 	function main.LayTabs()
-		local half = math.floor((innerW + 20 - GROUP_GAP) / 2)
+		local half = (innerW - GROUP_GAP) / 2   -- not rounded, as the tiles
 		for gi, g in ipairs(GROUPS) do
-			local left = 10 + (gi - 1) * (half + GROUP_GAP)
+			local left = EDGE + (gi - 1) * (half + GROUP_GAP)
 			g.cap:ClearAllPoints()
 			g.cap:SetPoint("CENTER", main, "TOPLEFT", left + math.floor(half / 2), -CAPS_Y)
 			for _, line in ipairs(g.lines) do line:ClearAllPoints() end
@@ -2785,7 +2981,7 @@ local function Build()
 			g.lines[1]:SetPoint("RIGHT", g.cap, "LEFT", -8, 0)
 			g.lines[2]:SetPoint("LEFT", g.cap, "RIGHT", 8, 0)
 			g.lines[2]:SetPoint("RIGHT", main, "TOPLEFT", left + half, -CAPS_Y)
-			local w = math.floor((half - TAB_GAP * (#g[2] - 1)) / #g[2])
+			local w = (half - TAB_GAP * (#g[2] - 1)) / #g[2]
 			for ti, t in ipairs(g[2]) do
 				local tab = main.tabs[t[1]]
 				tab:ClearAllPoints()
@@ -2813,7 +3009,8 @@ local function Build()
 		UI.Refresh()
 	end)
 	main.future = future
-	main.futureW = 14 + TICK + 6 + wordW + 4   -- what the search gives up for it
+	main.futureW = 14 + TICK + 6 + wordW   -- what the search gives up for it
+	UI.ColorButtons(search)   -- there too, in Recipes
 
 	ScrollArea(main, TOP + 22, 12)
 	main.pools = { zones = main.rows, recipes = {}, farm = {}, craft = {} }
@@ -2828,8 +3025,8 @@ local function Build()
 	list:SetFrameStrata("HIGH")
 	list:EnableMouse(true)
 	local lh = CreateFrame("Frame", nil, list)
-	lh:SetSize(LIST_W - 40, LIST_HEAD)
-	lh:SetPoint("TOPLEFT", 10, -LIST_TOP)
+	lh:SetSize(LIST_W - 2 * EDGE, LIST_HEAD)
+	lh:SetPoint("TOPLEFT", EDGE, -LIST_TOP)
 	local lhBg = lh:CreateTexture(nil, "BACKGROUND")
 	lhBg:SetAllPoints()
 	lhBg:SetColorTexture(unpack(HEAD_BG))

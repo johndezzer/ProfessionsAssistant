@@ -33,21 +33,32 @@ a few recipes, and the game gives you no list. You find out about a recipe
 long after you could have used it.
 
 **How it's solved:** the minimap button (or a key you bind) opens a window
-with a tile for each of your professions on top: your skill and how many
-recipes you can learn now and later (these not in Farm and Craft). Below, two ways to look:
+with a tile for each of your professions on top: your skill, and in its tooltip
+how many recipes you can learn now and later. Below, two ways to look:
 
 - **Recipes tab.** The chosen profession's recipes from the lowest skill
   up, sold by vendors or taught by trainers, each with its cost and the
-  nearest vendor's or trainer's place and distance. Click a recipe to see
+  nearest vendor's or trainer's place and distance. A recipe's colour is how hard
+  it is at your skill, as the game's: orange, yellow, green, grey; red, you can't
+  learn it yet, unless it would no longer raise your skill: then grey too. Click a
+  recipe to see
   every zone that has it and who sells or teaches it there, your continent
   first. The cost is the trainer's fee, or the price you saw at a vendor
-  (remembered for all your characters), an estimate until you've seen it.
-  To craft is what one craft costs, the same sum as in the profession window
-  (needs Auctionator); a dash: a reagent has no known price.
+  (remembered for all your characters), an estimate until you've seen it. Sold
+  for something else than gold: how many and the item's icon, its name in the
+  tooltip. To craft is what one craft costs, the same sum as in the profession
+  window (needs Auctionator); a reagent with no known price stands before the
+  sum of the rest, how many and its icon.
+- **By colour.** Right of the search, a square for each colour with how many
+  recipes have it. The ones you click are listed, in every part; none clicked,
+  all of them. At first all but green and grey, then as you left it, for each
+  character. A click on the word Skill sorts by colour, from orange to red;
+  again, by skill.
 - **Ranks ahead.** On top of the Recipes tab: Journeyman, Expert, Artisan,
   the skill each needs, and every trainer who gives it: where and how far,
-  the nearest first, the other continent's too. No more hitting the skill cap
-  and wondering where the next trainer is.
+  the nearest first, the other continent's too. One in a dungeon (Annora in
+  Uldaman): the entrance nearest to her. Click one for a waypoint. No more
+  hitting the skill cap and wondering where the next trainer is.
 - **Zones tab.** The zones with the most recipes to learn now, first: their
   levels, vendors and trainers, and recipes now / later. Click a zone to see
   who is there and what each has for you. Handy when you're heading to a town
@@ -63,7 +74,7 @@ know by whom or where.
 **How it's solved** (needs Questie): a Drop part in the Recipes tab, folded
 until you click it, lists the profession's recipes that drop. Click one for
 the zones it drops in and the mobs there: their levels, the drop chance, the
-nearest spawn. Click a zone or a mob for a waypoint.
+nearest spawn (in a dungeon: the way in). Click a zone or a mob for a waypoint.
 
 Of the parts in the Recipes tab (Trainer, Recipe, Quest, Drop) one is open at a
 time: click another's head to open that one instead.
@@ -150,7 +161,7 @@ or whether a craft makes gold or loses it.
   auction house open their medians are looked for one after another, from the top; the
   window's head shows how many are done, then when they are from.
 - **Unlearned.** A tick right of the search, in these two tabs, adds the recipes you don't know
-  yet. Craft lists them with the skill each needs (green: learn it now) and what they
+  yet. Craft lists them with the skill each needs (red: above yours) and what they
   would bring; Farm lists the reagents they take that mobs drop, for every
   profession you have.
 - **An item's own window.** Ctrl-click an item: how it is made, with what its
@@ -211,7 +222,8 @@ there. Skill does the same by the skill a recipe needs, in steps of 50, those
 above your rank too. Next, a tick in the menu itself, shows the step of
 50 you are in (150-200 at 171, 200-250 from 200 on), the
 recipes you haven't learned too, whatever is ticked in Color. It is ticked
-at first; the red cross on Filter puts everything back to that. Flat list shows
+at first; the red cross on Filter puts everything back to that. Source shows only what
+comes from a trainer, a quest, a drop (a chest or a catch too) or a vendor. Flat list shows
 them all by that skill, without the headings; with Recommended or favorites
 over them they stand under Others. Your favorites stay at the top whatever is filtered.
 
@@ -219,7 +231,9 @@ Under them, Recommended has the five best orange and yellow recipes (with
 Auctionator), by what Price in the Filter menu shows: the cheapest to craft, or
 the most profitable at a vendor or on the auction. Recipes you can learn now are among them
 if the game says they are orange or yellow; what the recipe itself costs is not
-in the sum. Point at one to see the reckoning and that price. Recommended in the Filter menu turns the
+in the sum. Point at one to see the reckoning and that price. With your skill at
+its cap nothing raises it, so the section names the next rank instead, who teaches it and
+where; click it for a waypoint. Recommended in the Filter menu turns the
 section off and on.
 
 ### What you will learn next
@@ -228,12 +242,14 @@ section off and on.
 next, what it takes and where to get it, you look up elsewhere.
 
 **How it's solved:** the recipes you don't know yet are in the same list,
-red, among the others and sorted as they are, up to the skill your rank
-allows; search finds those above it too. Unlearned under Color in the Filter menu shows only
-them. Click one: its reagents and prices as for any other. Under the reagents
+red (grey, if they would no longer raise your skill), among the others and
+sorted as they are, up to the skill your rank allows; search finds those above
+it too. Unlearned under Color in the Filter menu shows only them. Click one: its reagents and prices as for any other. Under the reagents
 of a recipe you don't know yet are the nearest three places to get it: from
 whom, at what price or chance, and in which zone. A click on a place: a waypoint
-there.
+there. Shift-click the open recipe's icon or name: a link to it goes into the
+chat, or its name into the auction house's search, if that is open and you are not
+writing in the chat.
 
 ### Getting there
 
