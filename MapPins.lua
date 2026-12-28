@@ -10,7 +10,8 @@ local TEMPLATE = "RecipeAssistantPinTemplate"
 
 -- What is shown, chosen in the button's menu (user, 2026-12-28): RA.db.mapProfs
 -- = { [prof] = on }, only those changed: yours are on, the others off;
--- RA.db.mapShow = { vendors, trainers, quests, drops = true }, none at first.
+-- RA.db.mapHide = { vendors, trainers, quests, drops = true }, those unticked: all
+-- are on at first (user, 2026-12-28).
 local KINDS = { "vendors", "trainers", "quests" }
 local ICON = {
 	vendors = "Interface\\GossipFrame\\VendorGossipIcon",
@@ -28,8 +29,14 @@ local function ProfOn()
 	end
 end
 
+local function Shows(kind) return not (RA.db.mapHide and RA.db.mapHide[kind]) end
+local function ShowsAny()
+	for _, kind in ipairs(KINDS) do if Shows(kind) then return true end end
+	return Shows("drops")
+end
+
 local function IsDefault()
-	return not (next(RA.db.mapProfs or {}) or next(RA.db.mapShow or {}))
+	return not (next(RA.db.mapProfs or {}) or next(RA.db.mapHide or {}))
 end
 
 local List = {}    -- the list at the map's side, below
@@ -387,13 +394,13 @@ if provider then
 	function provider:RefreshAllData()
 		self:RemoveAllData()
 		C_Timer.After(0, function() if button then button.Fit() end end)
-		local show = RA.db.mapShow or {}
+		local any = ShowsAny()
 		points.job = nil
-		if not next(show) and not self.waiting then
+		if not any and not self.waiting then
 			local info = WorldMapFrame:GetMapID() and C_Map.GetMapInfo(WorldMapFrame:GetMapID())
 			List.Refresh(info ~= nil and info.mapType >= (Enum and Enum.UIMapType and Enum.UIMapType.Continent or 2))
 		end
-		if not next(show) or self.waiting then return end
+		if not any or self.waiting then return end
 		self.waiting = true
 		C_Timer.After(0, function()
 			self.waiting = nil
@@ -404,18 +411,17 @@ if provider then
 			-- not on the world's
 			if not info or info.mapType < (T.Continent or 2) then return List.Refresh(false) end
 			self:RemoveAllData()
-			show = RA.db.mapShow or {}
 			for _, kind in ipairs(KINDS) do
-				if show[kind] then Draw(map, mapID, kind, info.mapType == (T.Continent or 2)) end
+				if Shows(kind) then Draw(map, mapID, kind, info.mapType == (T.Continent or 2)) end
 			end
 			List.Refresh(true)
 			-- drops: of the zone the map shows, too many for a continent's
-			if show.drops and info.mapType > (T.Continent or 2) and ns.Reagents.DropPoints then
+			if Shows("drops") and info.mapType > (T.Continent or 2) and ns.Reagents.DropPoints then
 				if points[mapID] then
 					Draw(map, mapID, mapID)
 				else
 					CountDrops(mapID, function()
-						if map:IsShown() and map:GetMapID() == mapID and (RA.db.mapShow or {}).drops then
+						if map:IsShown() and map:GetMapID() == mapID and Shows("drops") then
 							Draw(map, mapID, mapID)
 						end
 					end)
@@ -830,8 +836,8 @@ local function Menu(_, root)
 	local show = Dress(root:CreateButton(L.MAP_SHOW))
 	local function Tick(kind)
 		return Dress(show:CreateCheckbox(L["MAP_" .. kind:upper()],
-			function() return RA.db.mapShow ~= nil and RA.db.mapShow[kind] == true end,
-			function() Set("mapShow", kind, not (RA.db.mapShow and RA.db.mapShow[kind]) or nil) end))
+			function() return Shows(kind) end,
+			function() Set("mapHide", kind, Shows(kind) or nil) end))
 	end
 	for _, kind in ipairs(KINDS) do Tick(kind) end
 	-- Ticked: the drops of the zone the map shows, whichever it is. Under it the
@@ -859,7 +865,7 @@ local function Menu(_, root)
 			local radio = sub:CreateRadio(z.name,
 				function() return WorldMapFrame:GetMapID() == zones[place].map end,
 				function()
-					Set("mapShow", "drops", true)
+					Set("mapHide", "drops", nil)
 					pcall(WorldMapFrame.SetMapID, WorldMapFrame, zones[place].map)
 					return MenuResponse and MenuResponse.CloseAll
 				end)
@@ -923,7 +929,7 @@ local function BuildButton()
 	button.ResetButton:SetFrameLevel(button:GetFrameLevel() + 10)
 	button.ResetButton:SetPoint("CENTER", button, "TOPRIGHT", 7, -5)
 	button.ResetButton:SetScript("OnClick", function()
-		RA.db.mapProfs, RA.db.mapShow = nil, nil
+		RA.db.mapProfs, RA.db.mapHide = nil, nil
 		wipe(points)
 		if button:IsMenuOpen() then button:CloseMenu() end
 		Redraw()
@@ -1049,8 +1055,7 @@ do
 	end
 
 	local function Ticked()
-		local show = RA.db.mapShow or {}
-		for _, kind in ipairs(KINDS) do if show[kind] then return true end end
+		for _, kind in ipairs(KINDS) do if Shows(kind) then return true end end
 		return false
 	end
 
@@ -1518,9 +1523,8 @@ do
 		Open(true)
 		if not Ticked() then
 			-- nobody is on the map: all who sell or teach
-			RA.db.mapShow = RA.db.mapShow or {}
-			RA.db.mapShow.vendors = true
-			Set("mapShow", "trainers", true)
+			RA.db.mapHide.vendors = nil
+			Set("mapHide", "trainers", nil)
 		else
 			List.Refresh()
 		end
@@ -2389,7 +2393,7 @@ function Pins.AfterIndex()
 	wipe(points)
 	if WorldMapFrame and WorldMapFrame:IsShown() then
 		pcall(Pins.PanelRefresh)
-		if RA.db and (RA.db.mapShow or {}).drops then pcall(Redraw) end
+		if RA.db and Shows("drops") then pcall(Redraw) end
 	end
 end
 

@@ -1588,6 +1588,16 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 		RecipeAssistantDB = type(RecipeAssistantDB) == "table" and RecipeAssistantDB or {}
 		RA.db = RecipeAssistantDB
 		if RA.db.mapPins == nil then RA.db.mapPins = true end
+		-- The map's kinds of points were off until ticked, now on until unticked
+		-- (user, 2026-12-28): what somebody had chosen stays as it was.
+		if type(RA.db.mapShow) == "table" and next(RA.db.mapShow) then
+			local hide = {}
+			for _, kind in ipairs({ "vendors", "trainers", "quests", "drops" }) do
+				if not RA.db.mapShow[kind] then hide[kind] = true end
+			end
+			RA.db.mapHide = next(hide) and hide or nil
+		end
+		RA.db.mapShow = nil
 		-- The Recipes tab's parts folded each by itself; one is open at a time
 		-- now (user, 2026-12-28), kept in openPart: what they left is cleared.
 		RA.db.rankShut, RA.db.recipeShut, RA.db.questShut, RA.db.dropShut = nil, nil, nil, nil

@@ -91,7 +91,7 @@ know.
 **How it's solved:** the Professions Assistant button above the map, left of the
 game's own filter. Its menu has your professions (ticked), then the ones
 you don't have, and under Show what to put on the map: Vendors, Trainers, Quests
-and Drops, none at first. A green mark: something to learn now; a red one: not
+and Drops, all ticked at first. A green mark: something to learn now; a red one: not
 yet. Only recipes you don't know count.
 
 - Hover a point for its recipes, the skill they need and what they cost. Click
