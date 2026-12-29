@@ -575,6 +575,14 @@ end
 local ruler
 local ZONE_COLS = { "levels", "now", "later" }
 local ZONE_GAP = 14
+-- How wide the sums of money among these cells are.
+local function SumsWide(cells)
+	local most = 0
+	for _, fs in ipairs(cells) do
+		if ns.Reagents.HasCoins(fs) then most = math.max(most, math.ceil(ns.Reagents.CellW(fs))) end
+	end
+	return most
+end
 local ZONE_PAD = 6   -- the last column to the table's right edge
 
 -- A zone's levels in the colour of how hard they are at yours (user,
@@ -737,6 +745,8 @@ local function PlaceHeads(menu, row, lands, width, w, font)
 		else
 			head:SetWidth(w[key] + ZONE_GAP)
 			head.fs:SetPoint("RIGHT")
+			head.fs:SetWidth(w[key])   -- from the column's left, as its values
+			head.fs:SetJustifyH("LEFT")
 			right = right + w[key] + ZONE_GAP
 		end
 		ns.Look.Big(head.fs)   -- larger than the rows (user, 2026-12-28)
@@ -789,7 +799,8 @@ local function ZoneRow(place, zones, lands)
 			fs:SetFontObject("GameFontHighlight")
 			fs:SetHeight(20)
 			fs:SetPoint("RIGHT", row, "RIGHT", -right, 0)
-			fs:SetJustifyH("RIGHT")
+			fs:SetWidth(w[key])
+			fs:SetJustifyH("LEFT")
 			fs:SetText(value ~= 0 and tostring(value or "") or "")
 			local c = key == "levels" and ZoneColor(z) or key == "now" and ns.Look.WHITE or ns.Look.GREY
 			fs:SetTextColor(c[1], c[2], c[3])
@@ -1191,7 +1202,8 @@ do
 	end
 
 	-- The texts of a row in its columns: the first takes what the others leave.
-	-- widths: of the 2nd on, words: the 2nd is one of words, from its left; indent: the first's; size: a head's or a row's font.
+	-- widths: of the 2nd on; indent: the first's; size: a head's or a row's font.
+	-- Every text from its column's left (user, 2026-12-28); sums: R.SumRoom.
 	local function Cells(row, w, texts, widths, indent, font)
 		local right = 0
 		for k = 4, 1, -1 do
@@ -1215,9 +1227,7 @@ do
 					fs:SetPoint("LEFT", indent, 0)
 					fs:SetWidth(math.max(20, w - right - indent - 4))
 				else
-					-- the heads (they have hits) all from the left, also over numbers
-					-- (user, 2026-12-28: Cost alone stood at the right)
-					fs:SetJustifyH((row.hits or widths.words and k == 2) and "LEFT" or "RIGHT")
+					fs:SetJustifyH("LEFT")
 					fs:SetPoint("RIGHT", -right - 5, 0)
 					fs:SetWidth(cw + 1)
 					right = right + cw + 10
@@ -1308,7 +1318,7 @@ do
 		local HEAD = ns.Look.HEAD
 		local zone = { Wide(L.COL_LEVEL, HEAD), Wide(L.COL_NOW, HEAD), Wide(L.COL_LATER, HEAD) }
 		-- the profession apart from the skill, no coordinates (user, 2026-12-28)
-		local rec = { Wide(L.RCOL_PROF) + ARROW, Wide(L.RCOL_SKILL), Wide(L.RCOL_COST), words = true }
+		local rec = { Wide(L.RCOL_PROF) + ARROW, Wide(L.RCOL_SKILL), Wide(L.RCOL_COST) }
 		local names, recipes, seen = Wide(L.COL_ZONE, HEAD), Wide(L.RCOL_RECIPE), {}
 		local costs = {}
 		for _, z in ipairs(zones) do
@@ -1423,6 +1433,11 @@ do
 			end
 		end
 		ns.Reagents.LineCoins(costCells, costs)   -- by all there is, as the widths
+		for fs, room in pairs(ns.Reagents.SumRoom(costCells)) do
+			fs:SetJustifyH("RIGHT")
+			fs:SetPoint("RIGHT", room - recW[3] - 5, 0)
+			fs:SetWidth(room + 1)
+		end
 		for i = n + 1, #list.rows do list.rows[i]:Hide() end
 		if not headed then list.recHead:Hide() end   -- not before: its menu would close
 		list.head:SetSize(w, ZONE_H)
@@ -1752,7 +1767,7 @@ end
 local panel, tabButton, panelMap
 local PANEL_ROW = 16
 local BAR = 18   -- a part's bar (the accordion)
-local COLS = { { "name" }, { "rate", "RIGHT" }, { "price", "RIGHT" }, { "trend", "RIGHT" }, { "mobs", "RIGHT" } }
+local COLS = { { "name" }, { "rate" }, { "price" }, { "trend" }, { "mobs" } }
 local GAP = 6
 
 -- Under the second tab from the top, the gap between the first two kept:
@@ -1939,7 +1954,7 @@ local function PanelRow(sec, i)
 	row.cells = {}
 	for _, c in ipairs(COLS) do
 		local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		fs:SetJustifyH(c[2] or "LEFT")
+		fs:SetJustifyH("LEFT")
 		fs:SetWordWrap(false)
 		row.cells[c[1]] = fs
 	end
@@ -2002,10 +2017,9 @@ local function Widths(sec, n, w)
 	return widths
 end
 
--- head: the heads of the number columns start where the column's widest
--- value starts, left-aligned; the numbers stay right-aligned (user,
--- 2026-12-14: "why is the column's name not at its left edge").
-local function LayCells(row, widths, head)
+-- Heads and values alike from their column's left (user, 2026-12-28). block: how
+-- wide the prices are, their coins under each other.
+local function LayCells(row, widths, block)
 	local x = 4
 	for i, c in ipairs(COLS) do
 		local fs, cw = row.cells[c[1]], widths[c[1]]
@@ -2016,12 +2030,14 @@ local function LayCells(row, widths, head)
 			t:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", x + 1, 0)
 		end
 		fs:ClearAllPoints()
-		if head and c[1] ~= "name" then
+		if c[1] ~= "name" then
+			local sum = block and c[1] == "price" and ns.Reagents.HasCoins(fs)
 			fs:SetPoint("LEFT", row, "LEFT", x + GAP, 0)
-			fs:SetWidth(cw - GAP)
+			fs:SetWidth(sum and block or cw - GAP)
+			fs:SetJustifyH(sum and "RIGHT" or "LEFT")
 		else
 			fs:SetPoint("LEFT", row, "LEFT", x, 0)
-			fs:SetWidth(c[1] == "name" and cw - 4 or cw)
+			fs:SetWidth(cw - 4)
 		end
 		x = x + cw
 	end
@@ -2061,8 +2077,9 @@ local function Fill(sec, list, w)
 	for i = 1, #list do prices[i] = sec.rows[i].cells.price end
 	R.LineCoins(prices)
 	local widths = Widths(sec, #list, w)
-	LayCells(sec.head, widths, true)
-	for i = 1, #list do LayCells(sec.rows[i], widths) end
+	LayCells(sec.head, widths)
+	local block = SumsWide(prices)
+	for i = 1, #list do LayCells(sec.rows[i], widths, block) end
 	for i = #list + 1, #sec.rows do sec.rows[i]:Hide() sec.rows[i].e = nil end
 	sec.content:SetHeight(math.max(1, #list * PANEL_ROW))
 	sec.bar.label:SetText(("%s %s (%d)"):format(sec.open and "-" or "+", sec.title, #list))

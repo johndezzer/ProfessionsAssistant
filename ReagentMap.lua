@@ -25,8 +25,20 @@ local mark   -- { item, kind, title, dots = { { map, x, y, name, levels } } }
 -- the map list's row under the mouse: its dots while it is there, over the
 -- marked ones (user, 2026-12-14: "hover shows them while held")
 local peek   -- { kind, title, dots }
--- the one place a click in a window chose: { map, x, y, set, fresh }
+-- the one place a click chose: { map, x, y, set, dots, fresh }. dots: it is one
+-- of the marked dots, and goes with them
 local target
+-- Among this many dots on a map or fewer the chosen one has the mark too (user,
+-- 2026-12-28: an Alt-clicked vendor's lone dot could hardly be seen); among more
+-- the dots are plain enough, and the mark would cover them.
+local FEW = 5
+local function Marked(mapID)
+	if not (target and target.map == mapID) then return false end
+	if not (target.dots and mark) then return true end
+	local n = 0
+	for _, d in ipairs(mark.dots) do if d[1] == mapID then n = n + 1 end end
+	return n <= FEW
+end
 
 RecipeAssistantReagentPinMixin = CreateFromMixins and MapCanvasPinMixin and CreateFromMixins(MapCanvasPinMixin) or {}
 
@@ -44,6 +56,9 @@ function RecipeAssistantReagentPinMixin:OnAcquired(dot, kind, title, still)
 	self:SetPosition(dot[2] / 100, dot[3] / 100)
 	local c = dot[6] or COLOR[kind] or COLOR.drop
 	self.Dot:SetVertexColor(c[1], c[2], c[3])
+	-- in the middle of the mark: larger
+	local chosen = not still and Marked(dot[1]) and math.abs(dot[2] - target.x) < 0.1 and math.abs(dot[3] - target.y) < 0.1
+	self.Dot:SetSize(chosen and 20 or 10, chosen and 20 or 10)
 end
 
 function RecipeAssistantReagentPinMixin:OnMouseEnter()
@@ -197,7 +212,7 @@ if provider then
 		self:RemoveAllData()
 		local map = self:GetMap()
 		local mapID = map:GetMapID()
-		if target and target.map == mapID then map:AcquirePin(TARGET, target) end
+		if Marked(mapID) then map:AcquirePin(TARGET, target) end
 		if peek then
 			for _, d in ipairs(peek.dots) do
 				if d[1] == mapID then map:AcquirePin(TEMPLATE, d, peek.kind, peek.title, true) end
@@ -292,6 +307,7 @@ end
 -- the dots are cleared, so the list's kept rows are let go
 function M.Clear(list)
 	mark = nil
+	if target and target.dots then target = nil end
 	if not list and M.OnReplace then M.OnReplace() end
 	Refresh()
 end
@@ -299,10 +315,11 @@ end
 -- A place chosen by a click: marked, and the dots of what was marked before go,
 -- as they kept the game's marker off the map (user, 2026-12-28: an old dot was
 -- taken for the vendor). set: the game's waypoint is there; the mark goes with
--- it. Without one it stays until another is chosen.
-function M.Target(map, x, y, set)
-	target = { map = map, x = x, y = y, set = set, fresh = GetTime() }
-	if mark then
+-- it. Without one it stays until another is chosen. dots: it is one of the dots,
+-- which stay.
+function M.Target(map, x, y, set, dots)
+	target = { map = map, x = x, y = y, set = set, dots = dots, fresh = GetTime() }
+	if mark and not dots then
 		mark = nil
 		if M.OnReplace then M.OnReplace() end
 		if WorldMapFrame and WorldMapFrame.EnumeratePinsByTemplate then

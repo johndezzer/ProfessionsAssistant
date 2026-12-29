@@ -26,15 +26,15 @@ local function Need(w) if w and w > needW then needW = w end end
 local HEAD_Y, CAPS_Y, TABS_TOP = 23, 49, 58     -- the middle of the head, of the tabs' captions; the tabs
 local SEARCH_TOP, TOP = 144, 170                -- the search; the table's header line, from the top
 
--- Columns of the zone table: key, title, width, right-aligned.
+-- Columns of the zone table: key, title, width, right-aligned. How many NPCs, where
+-- and how far stand in no tab's table (user, 2026-12-28: a click shows them all
+-- beside, the room is wanted).
 local COLUMNS = {
 	{ key = "zone", title = L.COL_ZONE, tip = L.COL_TIP_ZONE, w = 156 },
 	{ key = "level", title = L.COL_LEVEL, tip = L.COL_TIP_LEVEL, w = 50 },
-	{ key = "vendors", title = L.COL_VENDORS, tip = L.COL_TIP_VENDORS, w = 52 },
 	{ key = "now", title = L.COL_NOW, tip = L.COL_TIP_NOW, w = 46 },
 	{ key = "later", title = L.COL_LATER, tip = L.COL_TIP_LATER, w = 48 },
 	{ key = "known", title = L.COL_KNOWN, tip = L.COL_TIP_KNOWN, w = 52 },
-	{ key = "dist", title = L.COL_DIST, tip = L.COL_TIP_DIST, w = 74 },
 }
 
 local main, list
@@ -206,8 +206,8 @@ end
 local VIEWS = { recipes = true, zones = true, farm = true, craft = true }
 local function View() return VIEWS[RA.db.view] and RA.db.view or "recipes" end
 local ITEM_VIEW = { farm = true, craft = true }
--- Farm and Craft keep their own tile: none chosen, every profession of
--- theirs. Craft is the crafting professions', Farm the gathering ones'
+-- Farm and Craft each keep their own tile; one is always chosen, in every tab
+-- (user, 2026-12-29; UI.KeepProf). Craft is the crafting professions', Farm the gathering ones'
 -- (user, 2026-12-13; Sell was the two over again, taken away)
 local GATHERING = { [182] = true, [186] = true, [393] = true, [356] = true }
 local function Chosen()
@@ -218,13 +218,10 @@ end
 -- ------------------------------------------------------------ options
 local function Options()
 	local db = RA.db
-	local skills = RA.Skills()
-	local none = next(skills) == nil
 	return {
-		all = db.all or none,
 		hideKnown = db.hideKnown,
 		search = main and main.search and strtrim(main.search:GetText() or ""):lower() or nil,
-	}, none
+	}
 end
 UI.Options = Options
 
@@ -240,8 +237,6 @@ local function SortZones()
 	local key, desc = s.key, s.desc
 	local function v(z)
 		if key == "zone" then return z.name end
-		if key == "vendors" then return #z.vendors end
-		if key == "dist" then return z.yards or math.huge end
 		if key == "level" then return z.minLevel or (desc and -1 or math.huge) end
 		return z[key] or 0
 	end
@@ -272,11 +267,12 @@ local function RowTip(row)
 end
 
 -- A profession's or a rank's words in a small window of ours (user, 2026-12-28:
--- in the game's tooltip they ran into one another): blocks with a line between
--- them, each a gold head and rows of a name and a value.
+-- in the game's tooltip they ran into one another): blocks, each a gold head and a
+-- table of names and values, ruled as our other tables ("not paragraphs of text").
 local pop = {}
-local POP_PAD, POP_ROW, POP_GAP = 12, 17, 16
+local POP_PAD, POP_ROW, POP_CELL, POP_IN, POP_GAP, POP_BAR = 12, 17, 20, 7, 16, 5
 local function PopStart()
+	Look = Look or ns.Look   -- no window of ours made yet (the profession window's rank)
 	if not pop.f then
 		local f = CreateFrame("Frame", nil, UIParent)
 		f:SetFrameStrata("TOOLTIP")
@@ -287,11 +283,19 @@ local function PopStart()
 		Look.Box(f, true)
 		f:Hide()
 		pop.f, pop.words, pop.lines = f, {}, {}
+		pop.track, pop.fill = f:CreateTexture(nil, "ARTWORK", nil, 1), f:CreateTexture(nil, "ARTWORK", nil, 2)
+		pop.track:SetHeight(POP_BAR)
+		pop.track:SetColorTexture(unpack(Look.DIM))
+		pop.fill:SetHeight(POP_BAR)
+		pop.fill:SetPoint("LEFT", pop.track, "LEFT")
 	end
 	pop.f:Hide()
+	pop.track:Hide()
+	pop.fill:Hide()
+	pop.part = nil
 	for _, fs in ipairs(pop.words) do fs:Hide() end
 	for _, t in ipairs(pop.lines) do t:Hide() end
-	pop.used, pop.ruled, pop.rows, pop.y = 0, 0, {}, POP_PAD
+	pop.used, pop.ruled, pop.rows, pop.grid, pop.y = 0, 0, {}, nil, POP_PAD
 end
 local function PopWord(text, font, color)
 	pop.used = pop.used + 1
@@ -307,40 +311,124 @@ local function PopWord(text, font, color)
 	fs:Show()
 	return fs
 end
--- A row: its name, its value beside it if any; head: a block's.
+-- A row: its name, its value in a cell beside it if any, the colour the value's,
+-- or the name's if it is alone; head: a block's.
 local function PopRow(name, value, color, head)
-	pop.rows[#pop.rows + 1] = { y = pop.y, head = head,
-		PopWord(name, head and Look.HEAD or "GameFontHighlight", head and Look.GOLD or Look.GREY),
+	local high = value and not head and POP_CELL or POP_ROW
+	pop.rows[#pop.rows + 1] = { y = pop.y, high = high, head = head, cell = high == POP_CELL,
+		PopWord(name, head and Look.HEAD or "GameFontHighlight", head and Look.GOLD or not value and color or Look.GREY),
 		value and PopWord(value, "GameFontHighlight", color or Look.WHITE) or nil }
-	pop.y = pop.y + POP_ROW + (head and 2 or 0)
+	pop.y = pop.y + high + (head and 4 or 0)
 end
-local function PopLine()
+-- A line of a table of several columns, the first line its heads: they and
+-- the names at their cell's left, numbers at its right. One such table in a window.
+function pop.Line(cells, colors)   -- in pop: this file has all the locals Lua allows
+	local head = not pop.grid
+	pop.grid = pop.grid or {}
+	local r = { y = pop.y, high = POP_CELL, first = head }
+	for c, text in ipairs(cells) do
+		r[c] = PopWord(text, "GameFontHighlight", head and Look.GOLD or colors and colors[c] or Look.WHITE)
+	end
+	pop.grid[#pop.grid + 1] = r
+	pop.y = pop.y + POP_CELL
+end
+-- Small words over a table's right end.
+function pop.Note(text)
+	pop.rows[#pop.rows + 1] = { y = pop.y, high = POP_ROW, right = true, PopWord(text, "GameFontDisableSmall", Look.GREY) }
+	pop.y = pop.y + POP_ROW
+end
+-- Room between two blocks.
+local function PopSpace() pop.y = pop.y + 9 end
+-- A plain patch, from the window's corner: a line, the ground under the names.
+local function PopPatch(layer, color, x, y, w, h)
 	pop.ruled = pop.ruled + 1
 	local t = pop.lines[pop.ruled]
 	if not t then
 		t = pop.f:CreateTexture(nil, "ARTWORK")
-		t:SetHeight(1)
-		t:SetColorTexture(unpack(Look.DIM))
 		pop.lines[pop.ruled] = t
 	end
+	t:SetDrawLayer(layer)
+	t:SetColorTexture(color[1], color[2], color[3])
 	t:ClearAllPoints()
-	t:SetPoint("TOPLEFT", POP_PAD, -pop.y - 4)
-	t:SetPoint("TOPRIGHT", -POP_PAD, -pop.y - 4)
+	t:SetPoint("TOPLEFT", x, -y)
+	t:SetSize(w, h)
 	t:Show()
-	pop.y = pop.y + 11
 end
--- The values one under another, right of the widest name.
+-- A bar from edge to edge, filled so far (0 to 1); one in a window.
+local function PopBar(part, color)
+	pop.part = math.max(0, math.min(1, part))
+	pop.track:ClearAllPoints()
+	pop.track:SetPoint("TOPLEFT", POP_PAD, -pop.y - 1)
+	pop.track:SetPoint("TOPRIGHT", -POP_PAD, -pop.y - 1)
+	pop.track:Show()
+	pop.fill:SetColorTexture(color[1], color[2], color[3])
+	pop.y = pop.y + POP_BAR + 11
+end
+-- The names one under another in the first column, the values in the second.
 local function PopShow(owner)
 	local names, wide = 0, 0
-	for _, r in ipairs(pop.rows) do if not r.head and r[2] then names = math.max(names, TextW(r[1])) end end
+	for _, r in ipairs(pop.rows) do if r.cell then names = math.max(names, math.ceil(TextW(r[1]))) end end
+	local split = names + 2 * POP_IN   -- where the second column starts
 	for _, r in ipairs(pop.rows) do
-		local at = r[2] and not r.head and names + POP_GAP or TextW(r[1]) + (r[2] and POP_GAP or 0)
-		wide = math.max(wide, at + (r[2] and TextW(r[2]) or 0))
-		r[1]:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD, -r.y - POP_ROW / 2)
-		if r[2] and r.head then r[2]:SetPoint("RIGHT", pop.f, "TOPRIGHT", -POP_PAD, -r.y - POP_ROW / 2)
-		elseif r[2] then r[2]:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD + at, -r.y - POP_ROW / 2) end
+		local mid = -r.y - r.high / 2
+		if r.cell then
+			wide = math.max(wide, split + TextW(r[2]) + 2 * POP_IN)
+			r[1]:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD + POP_IN, mid)
+			r[2]:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD + split + POP_IN, mid)
+		else
+			wide = math.max(wide, TextW(r[1]) + (r[2] and POP_GAP + TextW(r[2]) or 0))
+			if r.right then r[1]:SetPoint("RIGHT", pop.f, "TOPRIGHT", -POP_PAD, mid)
+			else r[1]:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD, mid) end
+			if r[2] then r[2]:SetPoint("RIGHT", pop.f, "TOPRIGHT", -POP_PAD, mid) end
+		end
 	end
-	pop.f:SetSize(math.ceil(wide) + 2 * POP_PAD, pop.y + POP_PAD)
+	local cols, all, block = {}, 0, {}   -- block: a column's numbers, without its head
+	for c = 2, pop.grid and #pop.grid[1] or 0 do   -- coins under coins
+		local cells = {}
+		for i = 2, #pop.grid do cells[i - 1] = pop.grid[i][c] end
+		ns.Reagents.LineCoins(cells)
+	end
+	for _, r in ipairs(pop.grid or {}) do
+		for c, fs in ipairs(r) do
+			local w = math.ceil(TextW(fs))
+			cols[c] = math.max(cols[c] or 0, w + 2 * POP_IN)
+			if not r.first then block[c] = math.max(block[c] or 0, w) end
+		end
+	end
+	for _, w in ipairs(cols) do all = all + w end
+	wide = math.ceil(math.max(wide, all))
+	if cols[1] then cols[1] = cols[1] + wide - all end   -- the names get what is over
+	for _, r in ipairs(pop.grid or {}) do
+		local x, mid = 0, -r.y - r.high / 2
+		if r.first then
+			PopPatch("BORDER", Look.CARD, POP_PAD, r.y, wide, r.high)
+			PopPatch("ARTWORK", Look.DIM, POP_PAD, r.y, wide, 1)
+		end
+		PopPatch("ARTWORK", Look.DIM, POP_PAD, r.y + r.high, wide, 1)
+		for c, fs in ipairs(r) do
+			PopPatch("ARTWORK", Look.DIM, POP_PAD + x, r.y, 1, r.high)
+			if c == 1 or r.first then fs:SetPoint("LEFT", pop.f, "TOPLEFT", POP_PAD + x + POP_IN, mid)
+			else fs:SetPoint("RIGHT", pop.f, "TOPLEFT", POP_PAD + x + POP_IN + block[c], mid) end   -- from the left as the head
+			x = x + cols[c]
+		end
+		PopPatch("ARTWORK", Look.DIM, POP_PAD + wide - 1, r.y, 1, r.high)
+	end
+	for i, r in ipairs(pop.rows) do
+		if r.cell then
+			local above = pop.rows[i - 1]
+			PopPatch("BORDER", Look.CARD, POP_PAD, r.y, split, r.high)
+			if not (above and above.cell) then PopPatch("ARTWORK", Look.DIM, POP_PAD, r.y, wide, 1) end
+			PopPatch("ARTWORK", Look.DIM, POP_PAD, r.y + r.high, wide, 1)
+			for _, x in ipairs({ 0, split, wide - 1 }) do
+				PopPatch("ARTWORK", Look.DIM, POP_PAD + x, r.y, 1, r.high)
+			end
+		end
+	end
+	pop.f:SetSize(wide + 2 * POP_PAD, pop.y + POP_PAD)
+	if pop.part and pop.part > 0 then
+		pop.fill:SetWidth(math.max(1, wide * pop.part))
+		pop.fill:Show()
+	end
 	pop.f:SetScale(owner:GetEffectiveScale() / UIParent:GetEffectiveScale())
 	pop.f:ClearAllPoints()
 	pop.owner = owner
@@ -408,33 +496,32 @@ local function RankFrom(rank)
 	return book and L.RANK_BOOK_FROM:format(book) or L.RANK_VENDOR, who
 end
 
--- The rank's block in the small window: what it takes, who gives it and where.
+-- The rank's block in the small window (user, 2026-12-28: a table of names and
+-- values was hard to read): the rank, your skill of what it takes, a bar of it
+-- (gold; full: green), then what gives it, who has it and where.
 local GREEN, RED = { 0.25, 1, 0.25 }, { 1, 0.25, 0.25 }
 local function RankPop(rank, prof)
-	PopRow(L.RANK_NEXT, rank.name, rank.capped and ORANGE, true)
-	PopRow(L.RCOL_UPTO, tostring(rank.cap))
-	local skill, need = RA.Skills()[prof], rank.recipe.skill or 0
-	if need > 0 then PopRow(L.RCOL_SKILL, tostring(need), need > (skill and skill.rank or 0) and RED or GREEN) end
-	-- a level only while it is missing (user, 2026-12-13: no "level 0")
-	local level = rank.recipe.level or 0
+	local skill, need, level = RA.Skills()[prof], rank.recipe.skill or 0, rank.recipe.level or 0
+	local have = skill and skill.rank or 0
+	PopRow(rank.name, need > 0 and ("%d / %d"):format(have, need) or nil, nil, true)
+	if need > 0 then PopBar(have / need, have >= need and GREEN or Look.GOLD) end
+	-- the one thing the bar can't show
 	if level > (UnitLevel("player") or 0) then PopRow(L.RCOL_LEVEL, tostring(level), RED) end
 	local from, who = RankFrom(rank)
-	if from == L.RANK_TRAINER then
-		if who then PopRow(from, who) end
-	else   -- "Quest", "Book" and its name; then who has it
+	if rank.kind == "quest" or rank.kind == "vendor" then   -- "Quest", "Book" and its name; then who has it
 		local kind, name = from:match("^(.-): (.+)$")
-		if kind then PopRow(kind, name) end
+		PopRow(kind or from, name or "...")   -- a book's name not here yet
 		if who then PopRow(L.RCOL_WHO, who) end
-	end
+	else PopRow(from, who or "?") end
 	local w = rank.where
 	if not w then return end
-	if w.zone then PopRow(L.COL_ZONE, w.zone) end
-	if w.x then
-		if w.entrance then PopRow(L.ENTRANCE, RA.ZoneName(w.map) or "") end
-		PopRow(L.LIST_COL_WHERE, ("%.1f, %.1f"):format(w.x, w.y))
-		local far = w.yards and RA.Distance(w.yards) or w.continent
-		if far then PopRow(L.LIST_COL_DIST, far) end
-	end
+	local grey = Look.GREY   -- here, not above: no Look yet while the file loads
+	local at = w.x and ("|cff%02x%02x%02x%.1f, %.1f|r"):format(grey[1] * 255, grey[2] * 255, grey[3] * 255, w.x, w.y)
+	local function Place(name) return name and at and name .. "  " .. at or name or at end
+	if at and w.entrance then   -- in a dungeon: its name, then the way in
+		if w.zone then PopRow(L.COL_ZONE, w.zone) end
+		PopRow(L.ENTRANCE, Place(RA.ZoneName(w.map)))
+	elseif w.zone or at then PopRow(L.COL_ZONE, Place(w.zone)) end
 end
 
 local function RankWaypoint(rank)
@@ -443,7 +530,38 @@ local function RankWaypoint(rank)
 	-- in a dungeon: the way in, and the mark says so
 	RA.Waypoint(w.map, w.x, w.y, w.entrance and L.ENTRANCE_TO:format(w.name, w.zone or "?") or w.name)
 end
-ns.RankFrom, ns.RankWaypoint = RankFrom, RankWaypoint   -- the profession window's Recommended (SkillFilter.lua)
+-- A rank's small window, for a row a click on which goes there; gives it, to be
+-- put in place.
+function ns.RankCard(owner, rank, prof)
+	PopStart()
+	RankPop(rank, prof)
+	if rank.where and rank.where.x then
+		PopSpace()
+		PopRow(L.RANK_CLICK)
+	end
+	PopShow(owner)
+	return pop.f
+end
+-- What a reagent you lack is made of (ReagentCost.lua; user, 2026-12-28: a table, not
+-- a sum in words): it and how many, then what each craft takes, all of them, what
+-- you have, red if too few, and the price of one and of all, as on the recipe's page;
+-- scan: over the table, when the auction house was last looked through.
+function ns.PartsCard(owner, name, many, parts, scan)
+	PopStart()
+	PopRow(name, "\195\151 " .. many, nil, true)
+	if scan then pop.Note(L.LAST_SCAN:format(scan)) end
+	pop.Line({ L.FCOL_REAGENT, L.PART_EACH, L.PART_NEED, L.SCOL_HAVE, L.PER_UNIT, L.ALL_UNITS })
+	for _, p in ipairs(parts) do
+		pop.Line({ p.name, tostring(p.each), tostring(p.need), tostring(p.have), p.price, p.total },
+			{ [4] = p.have < p.need and RED or GREEN })
+	end
+	PopSpace()
+	PopRow(L.MAKE_CLICK:format(many))
+	PopShow(owner)
+	return pop.f
+end
+-- the profession window's (SkillFilter.lua, ReagentCost.lua)
+ns.RankWaypoint, ns.CardHide = RankWaypoint, PopHide
 
 -- ------------------------------------------------------------ the grid
 -- Quest Assistant's table look (user, 2026-12-13, its "Quests for you"
@@ -507,18 +625,12 @@ end
 -- ------------------------------------------------------------ fitted columns
 -- Each column as wide as its widest text, its head's included (user,
 -- 2026-12-13: "no empty canvases"); what is left of the width to fill goes
--- to the first column, the names. Every text starts PAD into its column,
--- left-aligned, its head above it.
+-- to the first column, the names.
 local PAD = 6
--- Free text (names, who gives a rank) starts at the column's left; the
--- columns of short, same-shaped values (levels, skills, counts, coordinates,
--- distances) hold them in their middle, their heads too (user, 2026-12-13:
--- digits at the left of a wide column look like a hole).
--- How many are on sale at a price stands right after that price.
-local LEFT_KEYS = { from = true, who = true, zone = true, nLow = true, nMedian = true }
--- Sums of money end at the column's right, their heads too (user, 2026-12-28).
-local RIGHT_KEYS = { cost = true, make = true, price = true, low = true, median = true, profit = true, profitMedian = true, total = true }
-local function Centred(i, key) return i > 1 and not LEFT_KEYS[key] and not RIGHT_KEYS[key] end
+-- As in the profession window (user, 2026-12-29): the widest text of a column, its head
+-- or a value, stands in the column's middle, the others start at the widest's left. Sums
+-- of money have 0s where they are shorter, so they start there too, coins under coins.
+local MONEY_KEYS = { cost = true, make = true, price = true, low = true, median = true, profit = true, profitMedian = true, total = true }
 
 local function Cell(row, key)
 	local fs = row.cells[key]
@@ -566,6 +678,7 @@ local function LineCoins(rows, key)
 	for _, row in ipairs(rows) do
 		if not row.head and not row.span and row.cells[key] then cells[#cells + 1] = row.cells[key] end
 	end
+	ns.Reagents.Zeros(cells)
 	ns.Reagents.LineCoins(cells)
 end
 
@@ -574,8 +687,12 @@ end
 -- across. extra: key -> a head's text, measured only. Returns the width,
 -- each column's x (in order and by key) and width.
 local SHRINK_MIN = 60
--- keep: a column that stays with nothing but its head.
-local function Fit(rows, keys, total, extra, keep)
+-- counts: no more than they need, the room to spare is the others' (user, 2026-12-29:
+-- "a half-empty column")
+local SLIM = { nLow = true, nMedian = true, have = true }
+-- keep: a column that stays with nothing but its head. tight: the room to spare
+-- to the names, the others so many times as wide as what is in them (1: just that).
+local function Fit(rows, keys, total, extra, keep, tight)
 	-- a column with nothing in it but its head goes (user, 2026-12-13: an
 	-- empty Where pushed Distance out of the table)
 	local all = keys
@@ -587,18 +704,22 @@ local function Fit(rows, keys, total, extra, keep)
 			if not row.head and not row.span and TextW(row.cells[key]) > 0 then filled = true end
 		end
 		if filled then keys[#keys + 1] = key end
-		if filled and RIGHT_KEYS[key] then LineCoins(rows, key) end
+		if filled and MONEY_KEYS[key] then LineCoins(rows, key) end
 	end
-	local w = {}
+	local w, widest = {}, {}
 	for i, key in ipairs(keys) do
-		local m = extra and extra[key] and (TextW(extra[key]) + 2 * PAD) or 0
+		local most = extra and extra[key] and TextW(extra[key]) or 0
+		local m = most > 0 and most + 2 * PAD or 0
 		for _, row in ipairs(rows) do
 			if not row.span then
 				local tw = TextW(row.cells[key])
-				if tw > 0 then m = math.max(m, tw + (i == 1 and row.indent or PAD) + PAD) end
+				if tw > 0 then
+					most = math.max(most, tw)
+					m = math.max(m, tw + (i == 1 and row.indent or PAD) + PAD)
+				end
 			end
 		end
-		w[key] = math.ceil(math.max(m, 2 * PAD))
+		w[key], widest[key] = math.ceil(math.max(m, 2 * PAD)), most
 	end
 	local sum, spanW = 0, 0
 	for _, key in ipairs(keys) do sum = sum + w[key] end
@@ -621,15 +742,26 @@ local function Fit(rows, keys, total, extra, keep)
 	-- sausages")
 	if want > sum then
 		local spare, n = want - sum, #keys
-		local each = math.floor(spare / n)
+		if tight and tight > 1 then
+			local more = 0
+			for i = 2, n do more = more + w[keys[i]] * (tight - 1) end
+			local part = more > 0 and math.min(1, spare / more) or 0   -- as far as there is room
+			for i = 2, n do
+				local add = math.floor(w[keys[i]] * (tight - 1) * part)
+				w[keys[i]], spare = w[keys[i]] + add, spare - add
+			end
+		end
+		for _, key in ipairs(keys) do if SLIM[key] then n = n - 1 end end
+		local each = tight and 0 or math.floor(spare / n)
 		for i, key in ipairs(keys) do
-			w[key] = w[key] + each + (i == 1 and (spare - each * n) or 0)
+			if not SLIM[key] then w[key] = w[key] + each + (i == 1 and (spare - each * n) or 0) end
 		end
 		sum = want
 	end
-	local xs, at, x = {}, {}, 0
+	local xs, at, x, from = {}, {}, 0, {}   -- from: how far into its column a text starts
 	for i, key in ipairs(keys) do
 		xs[i], at[key] = x, x
+		from[key] = i == 1 and PAD or math.max(PAD, math.floor((w[key] - widest[key]) / 2))
 		x = x + w[key]
 	end
 	-- the lowest price with its own numbers, the median with its own: a gold line
@@ -643,8 +775,17 @@ local function Fit(rows, keys, total, extra, keep)
 			end
 		end
 	end
+	local room = {}   -- of a column's sums
+	for key in pairs(MONEY_KEYS) do
+		local cells = {}
+		for _, row in ipairs(at[key] and rows or {}) do
+			if not row.span and not row.head and row.cells[key] then cells[#cells + 1] = row.cells[key] end
+		end
+		if cells[1] then room[key] = ns.Reagents.SumRoom(cells) end
+	end
 	for _, row in ipairs(rows) do
 		local used = {}
+		row.at = at   -- a click on a head: which column
 		for i, key in ipairs(keys) do
 			local fs = row.cells[key]
 			if fs then
@@ -657,18 +798,13 @@ local function Fit(rows, keys, total, extra, keep)
 					fs:SetPoint("RIGHT", row, "LEFT", row.span and (sum - PAD) or (w[key] - 2), 0)
 					fs:SetJustifyH("LEFT")
 					fs:Show()
-				elseif Centred(i, key) then
+				elseif room[key] and room[key][fs] then
 					fs:SetPoint("LEFT", row, "LEFT", at[key] + 2, 0)
-					fs:SetPoint("RIGHT", row, "LEFT", at[key] + w[key] - 2, 0)
-					fs:SetJustifyH("CENTER")
-					fs:SetShown(not row.span)
-				elseif RIGHT_KEYS[key] then
-					fs:SetPoint("LEFT", row, "LEFT", at[key] + 2, 0)
-					fs:SetPoint("RIGHT", row, "LEFT", at[key] + w[key] - PAD, 0)
+					fs:SetPoint("RIGHT", row, "LEFT", at[key] + from[key] + room[key][fs], 0)
 					fs:SetJustifyH("RIGHT")
 					fs:SetShown(not row.span)
 				else
-					fs:SetPoint("LEFT", row, "LEFT", at[key] + PAD, 0)
+					fs:SetPoint("LEFT", row, "LEFT", at[key] + from[key], 0)
 					fs:SetPoint("RIGHT", row, "LEFT", at[key] + w[key] - 2, 0)
 					fs:SetJustifyH("LEFT")
 					fs:SetShown(not row.span)
@@ -680,7 +816,7 @@ local function Fit(rows, keys, total, extra, keep)
 		end
 		if row.span then Grid(row, {}) else Grid(row, xs, gold) end
 	end
-	return sum, xs, at, w, keys
+	return sum, xs, at, w, keys, from
 end
 
 local function Coords(x, y) return ("%.1f, %.1f"):format(x, y) end
@@ -934,7 +1070,7 @@ end
 
 -- The heads over a table w wide: on the band, each over its column, the one it
 -- is sorted by white.
-local function PlaceHeads(band, xs, at, w, used, width)
+local function PlaceHeads(band, xs, at, w, used, from, width)
 	band:SetWidth(width)
 	for _, head in pairs(band.heads) do head:Hide() end
 	for i, key in ipairs(used) do
@@ -945,13 +1081,8 @@ local function PlaceHeads(band, xs, at, w, used, width)
 		head.fs:SetTextColor(unpack(sortBy.key == key and Look.WHITE or Look.GOLD))
 		head.fs:ClearAllPoints()
 		head.fs:SetPoint("RIGHT", -2, 0)
-		if Centred(i, key) then
-			head.fs:SetPoint("LEFT", 2, 0)
-			head.fs:SetJustifyH("CENTER")
-		else
-			head.fs:SetPoint("LEFT", PAD, 0)
-			head.fs:SetJustifyH("LEFT")
-		end
+		head.fs:SetPoint("LEFT", from[key], 0)
+		head.fs:SetJustifyH("LEFT")
 		head:Show()
 	end
 	Grid(band, xs)
@@ -969,8 +1100,8 @@ local function ZoneBar()
 	Fit({ bar }, { "name" }, innerW)
 end
 
--- Where the width holds the table twice, its second half stands right of the
--- first, as in Farm (user, 2026-12-28).
+-- In two halves side by side, as Farm (user, 2026-12-28: a few digits over the whole
+-- width were mostly holes), where a half holds the table.
 local HALF_GAP = 10
 local function FillTable()
 	UsePool("zones")
@@ -987,11 +1118,9 @@ local function FillTable()
 		Shade(row, i % 2 == 0)
 		Put(row, "zone", zone.name, nil, unpack(Look.WHITE))
 		if zone.minLevel then Put(row, "level", LevelText(zone), nil, LevelColor(zone)) end
-		Put(row, "vendors", #zone.vendors)
 		Put(row, "now", zone.now > 0 and zone.now or "", nil, 0.25, 1, 0.25)
 		Put(row, "later", zone.later > 0 and zone.later or "", nil, 1, 0.25, 0.25)
 		Put(row, "known", zone.known > 0 and zone.known or "", nil, 0.6, 0.6, 0.6)
-		PutDist(row, "dist", zone.yards, zone.continent, true)
 		row.zone = zone
 		row:SetScript("OnClick", function(self) Select(self.zone.map) end)
 		if not zone.yards and zone.continent then
@@ -1016,25 +1145,23 @@ local function FillTable()
 	Need(need)
 	local half = math.floor((innerW - HALF_GAP) / 2)
 	local two = need <= half and #rows > 1
-	local width, lines = two and half or innerW, #rows
-	if two then
-		lines = math.ceil(#rows / 2)
-		for i, row in ipairs(rows) do
-			local right = i > lines
-			local line = right and i - lines or i
-			row:ClearAllPoints()
-			row:SetPoint("TOPLEFT", right and innerW - half or 0, -(line - 1) * ROW_H)
-			row:SetWidth(half)
-			Shade(row, line % 2 == 0)
-		end
+	local width, lines = two and half or innerW, two and math.ceil(#rows / 2) or #rows
+	for i, row in ipairs(two and rows or {}) do
+		local right = i > lines
+		local line = right and i - lines or i
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", right and innerW - half or 0, -(line - 1) * ROW_H)
+		row:SetWidth(half)
+		Shade(row, line % 2 == 0)
 	end
-	local _, xs, at, w, used = Fit(rows, keys, width, heads)
-	PlaceHeads(main.headBand, xs, at, w, used, width)
+	-- half as wide again: just their texts looked squeezed (user, 2026-12-28)
+	local _, xs, at, w, used, from = Fit(rows, keys, width, heads, nil, 1.5)
+	PlaceHeads(main.headBand, xs, at, w, used, from, width)
 	local second = main.headBand.second
 	second:SetShown(two)
 	if two then
 		second:SetPoint("TOPLEFT", main.headBand, "TOPLEFT", innerW - half, 0)
-		PlaceHeads(second, xs, at, w, used, width)
+		PlaceHeads(second, xs, at, w, used, from, width)
 	end
 	main.content:SetHeight(math.max(1, lines * ROW_H))
 	main.empty:ClearAllPoints()
@@ -1058,10 +1185,10 @@ end
 -- recipes, each once, from the lowest skill to the highest. A click on a
 -- recipe: the vendors who sell it, beside. Each part with its own head, in
 -- the head's larger font, and its own columns.
-local RANK_KEYS = { "name", "skill", "up", "from", "who", "zone", "where", "dist" }
-local RECIPE_KEYS = { "name", "skill", "lvl", "cost", "make", "zone", "vendors", "where", "dist" }
+local RANK_KEYS = { "name", "skill", "up", "from", "who", "zone" }
+local RECIPE_KEYS = { "name", "skill", "lvl", "cost", "make", "zone" }
 local DROP_KEYS = { "name", "skill", "make", "lvl", "mobs" }
-local QUEST_KEYS = { "name", "skill", "make", "lvl", "from", "who", "zone", "where", "dist" }
+local QUEST_KEYS = { "name", "skill", "make", "lvl", "from", "who", "zone" }
 local RANK_WORD = { [1] = "ELITE", [2] = "RARE_ELITE", [3] = "BOSS", [4] = "RARE" }
 
 -- a mob's levels against yours: red well above you, grey well below
@@ -1108,27 +1235,25 @@ end
 -- in (Farm), your recipes by what they gain (Craft); each with how many
 -- you have; prices from Auctionator, moves from Auction House Assistant,
 -- each when that addon is on.
-local FARM_KEYS = { "name", "price", "trend", "have", "mobs" }
--- each price with its profit right after it (user, 2026-12-28)
-local CRAFT_KEYS = { "name", "skill", "cost", "low", "nLow", "profit", "median", "nMedian", "profitMedian", "trend", "have" }
+-- the price and its number as Craft's (user, 2026-12-29): the median, how many are on
+-- sale at it; without Auction House Assistant the lowest
+local function FarmKeys(mobs)
+	local ours = AuctionHouseAssistant_Price
+	return { "name", ours and "median" or "low", ours and "nMedian" or "nLow", "trend", "have", mobs and "mobs" or nil }
+end
 
 -- Measuring only: the rows with the longest texts of each column will do, not
--- the several hundred of every profession.
+-- the several hundred of every profession. most: so many of each.
 local LONGEST = 12
--- a row's icon and name: the item's; an enchant makes none, the spell's
-function UI.RowName(e)
-	if e.item then return ns.Reagents.ItemLabel(e.item) end
-	local icon = RA.RecipeIcon(e.rec)
-	return (icon and ("|T" .. icon .. ":14|t ") or "") .. "|cffffffff" .. e.rec.name .. "|r"
-end
-local function Longest(list, keys, cells)
-	if #list <= LONGEST * 4 then return list end
+local function Longest(list, keys, cells, most)
+	most = most or LONGEST
+	if #list <= most * 4 then return list end
 	local len, keep, out = {}, {}, {}
 	local function Len(text)
 		return #(text:gsub("|T.-|t", "##"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
 	end
 	for i, e in ipairs(list) do
-		local row = { name = Len(UI.RowName(e)) }
+		local row = { name = Len(ns.Reagents.ItemLabel(e.item)) }
 		for key, cell in pairs(cells(e)) do row[key] = Len(type(cell) == "table" and tostring(cell[1]) or cell) end
 		len[i] = row
 	end
@@ -1140,7 +1265,7 @@ local function Longest(list, keys, cells)
 			if x ~= y then return x > y end
 			return a < b
 		end)
-		for k = 1, LONGEST do keep[order[k]] = true end
+		for k = 1, most do keep[order[k]] = true end
 	end
 	for i, e in ipairs(list) do if keep[i] then out[#out + 1] = e end end
 	return out
@@ -1148,10 +1273,10 @@ end
 
 -- sort: { key = the column sorted by, set = fn(key) } makes the heads
 -- clickable, the sorted one white
--- halves: where the width holds the table twice, the list's second half stands
--- right of the first (user, 2026-12-28: five short columns over the whole
--- width were mostly holes). It never asks for a wider window.
-local function FillItems(kind, keys, heads, list, cells, click, sort, halves)
+-- In two halves side by side (user, 2026-12-28, of two drawn: short numbers over the
+-- whole width were mostly holes), the second right of the first; the window is as wide
+-- as both take (Need below).
+local function FillItems(kind, keys, heads, list, cells, click, sort)
 	UsePool(kind)
 	if measuring then list = Longest(list, keys, cells) end
 	local n, y, rows = 0, 0, {}
@@ -1165,8 +1290,8 @@ local function FillItems(kind, keys, heads, list, cells, click, sort, halves)
 				local x = GetCursorPosition() / self:GetEffectiveScale()
 				local pick, at
 				for _, key in ipairs(keys) do
-					local left = Cell(self, key):GetLeft()
-					if left and left - 4 <= x and (not at or left > at) then pick, at = key, left end
+					local left = self:GetLeft() and self.at and self.at[key] and self:GetLeft() + self.at[key]
+					if left and left <= x and (not at or left > at) then pick, at = key, left end
 				end
 				if pick then sort.set(pick) end
 			end)
@@ -1199,10 +1324,9 @@ local function FillItems(kind, keys, heads, list, cells, click, sort, halves)
 	end
 	if #rows > 0 then
 		local w = Fit(rows, keys)
-		Need(w)
-		local half = math.floor((innerW - HALF_GAP) / 2)
-		if halves and w <= half then
-			local left = math.ceil(#list / 2)
+		Need(#list > 1 and 2 * w + HALF_GAP or w)   -- two halves: no name cut short in either
+		if #list > 1 then
+			local half, left = math.floor((innerW - HALF_GAP) / 2), math.ceil(#list / 2)
 			local function Place(row, right, top)
 				row:ClearAllPoints()
 				row:SetPoint("TOPLEFT", right and innerW - half or 0, -top)
@@ -1215,10 +1339,8 @@ local function FillItems(kind, keys, heads, list, cells, click, sort, halves)
 				Place(rows[k + 1], right, ROW_H + 2 + (line - 1) * ROW_H)
 				Shade(rows[k + 1], line % 2 == 0)
 			end
-			if #list > left then
-				n = n + 1
-				Place(Head(n), true, 0)
-			end
+			n = n + 1
+			Place(Head(n), true, 0)
 			y = ROW_H + 2 + left * ROW_H
 			Fit(rows, keys, half)
 		else
@@ -1248,16 +1370,29 @@ local farmSort = {}
 local function FillFarm()
 	local R = ns.Reagents
 	local list = R and R.FarmList and R.FarmList(RA.db.itemProf, RA.db.future) or {}
-	if R and R.SortItems then R.SortItems(list, farmSort.key, farmSort.desc) end
-	FillItems("farm", FARM_KEYS, { name = L.FCOL_REAGENT, price = L.FCOL_PRICE, trend = L.FCOL_TREND,
-		have = L.SCOL_HAVE, mobs = L.FCOL_MOBS }, list, function(e)
-		return { price = Money(e.price), trend = R.TrendText(e.trend), have = e.have > 0 and tostring(e.have) or "",
-			mobs = #e.mobs > 0 and tostring(#e.mobs) or "" }
-	end, function(e) R.Go(e.item) end, { key = farmSort.key, set = function(key)
+	-- fish are caught: no mobs' column there (user, 2026-12-28), nor sorted by it
+	local caught = RA.db.itemProf == 356
+	local keys = FarmKeys(not caught)
+	local price, many = keys[2], keys[3]
+	local by = not (caught and farmSort.key == "mobs") and farmSort.key or nil
+	if R and R.SortItems then R.SortItems(list, by, farmSort.desc) end
+	-- their medians, looked for while the auction house is open, from the top down, as Craft's
+	if AuctionHouseAssistant_Search and not measuring then
+		local ids = {}
+		for i, e in ipairs(list) do ids[i] = e.item end
+		AuctionHouseAssistant_Search(ids, function() return main:IsVisible() and View() == "farm" end)
+	end
+	local none = AuctionHouseAssistant_Price and { "-", 0.6, 0.6, 0.6 } or ""   -- none known yet, as in Craft
+	FillItems("farm", keys, { name = L.FCOL_REAGENT, [price] = price == "median" and L.CCOL_MEDIAN or L.CCOL_LOW,
+		[many] = L.CCOL_QTY, trend = L.FCOL_TREND, have = L.SCOL_HAVE, mobs = not caught and L.FCOL_MOBS or nil }, list, function(e)
+		return { [price] = e[price] and Money(e[price]) or none, [many] = e[many] and Many(e[many]) or none,
+			trend = R.TrendText(e.trend), have = e.have > 0 and tostring(e.have) or "",
+			mobs = not caught and #e.mobs > 0 and tostring(#e.mobs) or "" }
+	end, function(e) R.Go(e.item) end, { key = by, set = function(key)
 		if farmSort.key == key then farmSort.desc = not farmSort.desc
 		else farmSort.key, farmSort.desc = key, key ~= "name" end
 		UI.Refresh()
-	end }, true)
+	end })
 end
 
 -- A craft's numbers as cells, one row's in Craft and in an item's own window.
@@ -1423,7 +1558,7 @@ local function RankRows(make, prof, n, y, recipesTab)
 	else shut = zoneOpen ~= "ranks" and not measuring end   -- the width is that of its rows, open or not
 	local title = (shut and "+ " or "- ") .. L.RHEAD_RANKS
 	for key, word in pairs({ name = title, up = L.RCOL_UPTO, skill = L.RCOL_SKILL, from = L.RCOL_FROM, who = L.RCOL_WHO,
-		zone = L.COL_ZONE, where = L.LIST_COL_WHERE, dist = L.LIST_COL_DIST }) do
+		zone = L.COL_ZONE }) do
 		Put(head, key, word, Look.HEAD, 1, 0.80, 0.39)
 	end
 	head:SetScript("OnClick", function() (recipesTab and TogglePart or ToggleZonePart)("ranks") end)
@@ -1453,21 +1588,10 @@ local function RankRows(make, prof, n, y, recipesTab)
 		if mixed then Put(row, "from", from) end
 		Put(row, "who", who)
 		local w = rank.where
-		if w then
-			if w.zone then Put(row, "zone", w.zone) end
-			if w.x then Put(row, "where", (w.entrance and L.ENTRANCE .. " " or "") .. Coords(w.x, w.y)) end
-			PutDist(row, "dist", w.yards, w.continent, true)
-		end
+		if w and w.zone then Put(row, "zone", w.zone) end
 		row:SetScript("OnEnter", function(self)
-			PopStart()
-			RankPop(rank, prof)
-			if w and w.x then
-				PopLine()
-				PopRow(L.RANK_CLICK)
-			end
-			PopShow(self)
 			local win = main
-			pop.f:SetPoint("TOPLEFT", win, "TOPRIGHT", 3, (self:GetTop() or 0) - (win:GetTop() or 0))
+			ns.RankCard(self, rank, prof):SetPoint("TOPLEFT", win, "TOPRIGHT", 3, (self:GetTop() or 0) - (win:GetTop() or 0))
 		end)
 		row:SetScript("OnLeave", PopHide)
 		row:SetScript("OnClick", function() RankWaypoint(rank) end)
@@ -1597,7 +1721,7 @@ function UI.SkillHead(head, open)
 	for i, t in ipairs(hit.line) do
 		t:SetWidth(w)
 		t:ClearAllPoints()
-		t:SetPoint("BOTTOM", hit, "BOTTOM", (i - (#COLORS + 1) / 2) * w, 1)
+		t:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 2 + (i - 1) * w, 1)   -- under the word
 		t:SetShown(byColor)
 	end
 	cell:SetTextColor(unpack(byColor and Look.WHITE or Look.GOLD))
@@ -1694,7 +1818,7 @@ local function FillRecipes(prof, drops, quests)
 		n = n + 1
 		local head = HeadRow(n, y, { name = (recipeShut and "+ " or "- ") .. L.RHEAD_RECIPE_N:format(#recipes),
 			skill = L.RCOL_SKILL, lvl = L.RCOL_LEVEL, cost = L.RCOL_COST, make = L.CCOL_COST,
-			zone = L.RCOL_NEAREST_ZONE, vendors = L.RCOL_VENDORS, where = L.LIST_COL_WHERE, dist = L.RCOL_NEAREST })
+			zone = L.RCOL_NEAREST_ZONE })
 		head:SetScript("OnClick", function() TogglePart("recipes") end)
 		recipeRows[#recipeRows + 1] = head
 		y = y + ROW_H + 2
@@ -1710,14 +1834,9 @@ local function FillRecipes(prof, drops, quests)
 		PutLevel(row, "lvl", rec.recipe)
 		PutCost(row, "cost", rec.recipe)
 		PutMake(row, rec.recipe)
-		Put(row, "vendors", rec.count)
-		-- the nearest vendor's zone and place, on another continent too (user,
-		-- 2026-12-13: "coordinates everywhere"); the zones come nearest first
+		-- the zones come nearest first
 		local nearZ = rec.zones and rec.zones[1]
-		local nearV = rec.nearV or (nearZ and nearZ.vendors[1])
 		if nearZ then Put(row, "zone", nearZ.name) end
-		if nearV and nearV.x then Put(row, "where", Coords(nearV.x, nearV.y)) end
-		PutDist(row, "dist", rec.yards, rec.continent, true)
 		row.rec = rec
 		row.recipe = rec
 		row:SetScript("OnEnter", function(self)
@@ -1745,8 +1864,7 @@ local function FillRecipes(prof, drops, quests)
 		if #recipeRows > 0 or #rankRows > 0 then y = y + PART_GAP end
 		n = n + 1
 		local head = HeadRow(n, y, { name = (shut and "+ " or "- ") .. L.RHEAD_QUEST:format(#quests),
-			skill = L.RCOL_SKILL, make = L.CCOL_COST, lvl = L.RCOL_LEVEL, from = L.RANK_QUEST, who = L.RCOL_WHO, zone = L.COL_ZONE,
-			where = L.LIST_COL_WHERE, dist = L.LIST_COL_DIST })
+			skill = L.RCOL_SKILL, make = L.CCOL_COST, lvl = L.RCOL_LEVEL, from = L.RANK_QUEST, who = L.RCOL_WHO, zone = L.COL_ZONE })
 		head:SetScript("OnClick", function() TogglePart("quests") end)
 		questRows[#questRows + 1] = head
 		y = y + ROW_H + 2
@@ -1767,12 +1885,7 @@ local function FillRecipes(prof, drops, quests)
 			end
 			Put(row, "from", rec.quest)
 			Put(row, "who", rec.where and rec.where.name)
-			local w = rec.where
-			if w then
-				if w.zone then Put(row, "zone", w.zone) end
-				Put(row, "where", Coords(w.x, w.y))
-				PutDist(row, "dist", w.yards, w.continent, true)
-			end
+			if rec.where and rec.where.zone then Put(row, "zone", rec.where.zone) end
 			row.rec, row.recipe, row.isDrop = rec, rec, "quest"
 			row:SetScript("OnEnter", function(self)
 				RecipeTip(self)
@@ -1864,10 +1977,11 @@ function PartWheel(pt, delta)
 	Slide(pt, off)
 end
 
--- Craft: the recipes of the Recipes tab in the same parts, with the same counts
--- (user, 2026-12-28: "not the same number, and not by where the recipe is
--- from"), and before them the learned ones; in each the best profit first. An
--- enchant makes nothing to sell: only what it costs. One part open at a time.
+-- Craft: the recipes of the Recipes tab in the same parts (user, 2026-12-28: "not
+-- by where the recipe is from"), and before them the learned ones; in each the
+-- best profit first. Without the enchants, which make nothing to sell (user,
+-- 2026-12-28: "why are they in Craft?"), and the runed rods, bound to who makes
+-- them: the counts are lower than there by them. One part open at a time.
 local FillCraft
 do   -- a block: a file holds 200 locals
 local craftOf = {}   -- [profession] = its parts, found once for each gen
@@ -1875,6 +1989,13 @@ local craftParts, craftOpen = {}, nil
 local CRAFT_HEADS = { learned = "CHEAD_LEARNED", recipes = "RHEAD_RECIPE_N", quests = "RHEAD_QUEST",
 	drops = "RHEAD_DROP", other = "CHEAD_OTHER" }
 local CRAFT_ORDER = { "learned", "recipes", "quests", "drops", "other" }
+-- The median with its numbers, no lowest price (user, 2026-12-28). Without Auction
+-- House Assistant there is no median: the lowest price is all we have.
+local MEDIAN_KEYS = { "name", "skill", "cost", "median", "nMedian", "profitMedian", "trend", "have" }
+local LOW_KEYS = { "name", "skill", "cost", "low", "nLow", "profit", "trend", "have" }
+local function CraftKeys() return AuctionHouseAssistant_Price and MEDIAN_KEYS or LOW_KEYS end
+-- Runed Copper, Silver, Golden, Truesilver, Arcanite Rod
+local RODS = { [6218] = true, [6339] = true, [11130] = true, [11145] = true, [16207] = true }
 local function CraftRecipes(prof, gen)
 	local kept = craftOf[prof]
 	if kept and kept.gen == gen then return kept end
@@ -1940,22 +2061,31 @@ local function DrawCraft()
 				n = n + 1
 				local row = MainRow(n, RowY(pt, k), ROW_H, k % 2 == 0)
 				AddRow(pt, row, k)
-				Put(row, "name", UI.RowName(e))
+				Put(row, "name", ns.Reagents.ItemLabel(e.item))
 				PutCells(row, CraftRow(e))
-				if not e.item then row.recipe = e.rec end
 				row:SetScript("OnEnter", function(self)
-					if not e.item then return RecipeTip(self) end
 					RowTip(self)
 					if GameTooltip.SetItemByID then GameTooltip:SetItemByID(e.item) end
+					GameTooltip:AddLine(L.CRAFT_CLICK, 0.5, 0.8, 1)
 					GameTooltip:Show()
 				end)
 				row:SetScript("OnLeave", GameTooltip_Hide)
+				-- in the profession window, ready to craft (user, 2026-12-28)
+				row:SetScript("OnClick", function()
+					if IsShiftKeyDown() then LinkRecipe(e.rec) return end
+					-- with Ctrl and Alt the item's own window and its source (Reagents.lua)
+					if IsControlKeyDown() or IsAltKeyDown() then return end
+					-- not loaded yet, it would miss which recipe
+					if not ProfessionsFrame and ProfessionsFrame_LoadUI then ProfessionsFrame_LoadUI() end
+					C_TradeSkillUI.OpenRecipe(e.rec.spell)
+				end)
 				open[#open + 1] = row
 			end
 			y = Bottom(pt)
 		end
 	end
-	if open[1] then Fit(open, CRAFT_KEYS, innerW) end
+	-- no gold lines between the columns (user, 2026-12-29): a table as the others
+	if open[1] then Fit(open, CraftKeys(), innerW) end
 	for _, row in ipairs(open) do if row.out then row:Hide() end end
 	HideRowsFrom(main, n + 1)
 	PartBars(bars, main)
@@ -1965,40 +2095,48 @@ end
 function FillCraft(gen)
 	local R = ns.Reagents
 	if not R then return end
-	local lists, have = {}, R.Bags()
+	local lists, have, tables = {}, R.Bags(), {}   -- tables: each profession's parts, for the width
 	for _, key in ipairs(CRAFT_ORDER) do lists[key] = {} end
 	for prof in pairs(RA.Skills()) do
 		if not GATHERING[prof] and (not RA.db.itemProf or RA.db.itemProf == prof) then
 			local found = CraftRecipes(prof, gen)
 			for _, key in ipairs(CRAFT_ORDER) do
+				local own = {}
+				tables[#tables + 1] = own
 				for _, rec in ipairs((key == "learned" or RA.db.future) and found[key] or {}) do
 					local e = R.CraftOf(rec.spell, rec.recipe.creates, have)
 					e.rec = rec
-					table.insert(lists[key], e)
+					if e.item and not RODS[e.item] then
+						table.insert(lists[key], e)
+						own[#own + 1] = e
+					end
 				end
 			end
 		end
 	end
 	if measuring then
-		-- the width is that of all the parts, open or not
-		local all = {}
-		for _, key in ipairs(CRAFT_ORDER) do for _, e in ipairs(lists[key]) do all[#all + 1] = e end end
+		-- the width is that of the widest part of any profession, open or not. Not of
+		-- all of them in one table (user, 2026-12-28: room to spare in every column): one's
+		-- longest name and another's highest price never stand in one row.
 		UsePool("craft")
-		local rows = { HeadRow(1, 0, CraftHeads(L.RCOL_RECIPE)) }
-		for k, e in ipairs(Longest(all, CRAFT_KEYS, CraftRow)) do
-			local row = MainRow(k + 1, k * ROW_H, ROW_H)
-			Put(row, "name", UI.RowName(e))
-			PutCells(row, CraftRow(e))
-			rows[#rows + 1] = row
+		for _, own in ipairs(tables) do
+			local rows = { HeadRow(1, 0, CraftHeads(L.RCOL_RECIPE)) }
+			for k, e in ipairs(own[1] and Longest(own, CraftKeys(), CraftRow, 6) or {}) do
+				local row = MainRow(k + 1, k * ROW_H, ROW_H)
+				Put(row, "name", ns.Reagents.ItemLabel(e.item))
+				PutCells(row, CraftRow(e))
+				rows[#rows + 1] = row
+			end
+			if own[1] then Need((Fit(rows, CraftKeys()))) end
 		end
-		Need((Fit(rows, CRAFT_KEYS)))
-		return HideRowsFrom(main, #rows + 1)
+		return HideRowsFrom(main, 1)
 	end
 	craftParts, craftOpen = {}, nil
 	for _, key in ipairs(CRAFT_ORDER) do
 		if #lists[key] > 0 then
+			local gain = AuctionHouseAssistant_Price and "profitMedian" or "profit"   -- the one shown
 			table.sort(lists[key], function(a, b)
-				if a.profit ~= b.profit then return (a.profit or -math.huge) > (b.profit or -math.huge) end
+				if a[gain] ~= b[gain] then return (a[gain] or -math.huge) > (b[gain] or -math.huge) end
 				local x, y = a.rec.recipe.skill or 0, b.rec.recipe.skill or 0
 				if x ~= y then return x < y end
 				return a.rec.spell < b.rec.spell
@@ -2376,7 +2514,7 @@ end
 -- row your main ones (two at most), the second the three secondary ones.
 -- Each: icon, name, your skill; how many recipes to learn now and later only
 -- in its tooltip (user, 2026-12-28). A click shows only that profession in the
--- table and the list; a click on the chosen one shows all of them again.
+-- table and the list; one is always chosen (user, 2026-12-29: a tab with none made no sense).
 local SECONDARY = { 185, 129, 356 }   -- Cooking, First Aid, Fishing
 local IS_SECONDARY = RA.IS_SECONDARY
 local TILE_H, TILE_GAP = 46, 6
@@ -2429,29 +2567,53 @@ local function Primaries()
 	return out
 end
 
+-- The profession a tab shows, never none (user, 2026-12-29): the one you clicked there
+-- last, Recipes and Zones together, Farm and Craft each its own; else the first that has
+-- something. A search or a tick may leave yours with nothing: another one meanwhile, yours
+-- again after. With nothing in any: yours, or the first.
+function UI.KeepProf(view, stats)
+	local item = ITEM_VIEW[view]
+	if type(RA.db.picked) ~= "table" then RA.db.picked = { learn = RA.db.prof } end
+	local mine = RA.db.picked[item and view or "learn"]
+	local ids = Primaries()
+	for _, id in ipairs(SECONDARY) do ids[#ids + 1] = id end
+	local function First(ok)
+		for _, id in ipairs(ids) do if ok(id) then return id end end
+	end
+	local function Live(id) return TileLive(id, stats) end
+	-- Farm's own are the gathering ones, though Unlearned lets the others in too
+	local function Own(id) return not item or (GATHERING[id] or false) == (view == "farm") end
+	local function Mine(id) return id == mine end   -- one unlearned since has no tile
+	RA.db[item and "itemProf" or "prof"] = First(function(id) return Mine(id) and Live(id) end)
+		or not item and First(function(id) return stats[id] and stats[id].now + stats[id].later > 0 end)
+		or First(function(id) return Own(id) and Live(id) end)
+		or First(Live)
+		or First(function(id) return Mine(id) and Own(id) end)
+		or First(Own)
+end
+
+-- The next rank; the profession itself, which the tile says already, only when
+-- there is none (user, 2026-12-28). Then the recipes, counted.
 local function TileTip(self)
 	PopStart()
-	local skill = self.prof and RA.Skills()[self.prof]
-	PopRow(self.prof and RA.ProfessionName(self.prof) or L.PROF_NONE,
-		self.prof and (skill and ("%d / %d"):format(skill.rank, skill.maxRank) or L.PROF_NONE),
-		self.rank and self.rank.capped and ORANGE, true)
-	if self.prof then
-		local s = self.stats
-		if s and s.now + s.later > 0 and not ITEM_VIEW[View()] then
-			-- what the numbers count, said (user, 2026-12-13: "4 — of what?")
-			PopLine()
-			PopRow(L.TAB_RECIPES, nil, nil, true)
-			if s.now > 0 then PopRow(L.TIP_NOW, tostring(s.now), GREEN) end
-			if s.later > 0 then PopRow(L.TIP_LATER, tostring(s.later), RED) end
-		end
-		if self.rank then
-			PopLine()
-			RankPop(self.rank, self.prof)
-		end
-		if self.live and not (View() == "recipes" and RA.db.prof == self.prof) then
-			PopLine()
-			PopRow(View() == "zones" and RA.db.prof == self.prof and L.TILE_CLICK_ALL or L.TILE_CLICK)
-		end
+	if self.rank then RankPop(self.rank, self.prof)
+	else
+		local skill = self.prof and RA.Skills()[self.prof]
+		PopRow(self.prof and RA.ProfessionName(self.prof) or L.PROF_NONE,
+			self.prof and (skill and ("%d / %d"):format(skill.rank, skill.maxRank) or L.PROF_NONE), nil, true)
+	end
+	local s = self.prof and self.stats
+	if s and s.now + s.later > 0 and not ITEM_VIEW[View()] then
+		-- what the numbers count, said (user, 2026-12-13: "4 — of what?")
+		PopSpace()
+		PopRow(L.TAB_RECIPES, nil, nil, true)
+		if s.now > 0 then PopRow(L.TIP_NOW, tostring(s.now), GREEN) end
+		if s.later > 0 then PopRow(L.TIP_LATER, tostring(s.later), RED) end
+	end
+	local w = self.rank and self.rank.where
+	if w and w.x then
+		PopSpace()
+		PopRow(L.RANK_RIGHT_CLICK)
 	end
 	PopShow(self)
 	pop.f:SetPoint("TOPLEFT", self, "BOTTOMLEFT", 0, -4)
@@ -2480,12 +2642,13 @@ local function Tile(i)
 	t.name:SetPoint("RIGHT", -6, 0)
 	t:SetScript("OnEnter", TileTip)
 	t:SetScript("OnLeave", PopHide)
-	t:SetScript("OnClick", function(self)
+	t:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	t:SetScript("OnClick", function(self, button)
+		-- who gives the next rank, on the map (user, 2026-12-28); a dim tile too
+		if button == "RightButton" then return RankWaypoint(self.rank) end
 		if not (self.prof and self.live) then return end
 		Unchoose()
-		if View() == "recipes" then RA.db.prof = self.prof
-		elseif ITEM_VIEW[View()] then RA.db.itemProf = (RA.db.itemProf ~= self.prof) and self.prof or nil
-		else RA.db.prof = (RA.db.prof ~= self.prof) and self.prof or nil end
+		RA.db.picked[ITEM_VIEW[View()] and View() or "learn"] = self.prof
 		UI.Refresh()
 		if pop.owner == self then TileTip(self) end
 	end)
@@ -2530,7 +2693,7 @@ local function FillTiles(stats)
 		local live = TileLive(prof, stats)
 		t.live = live
 		t.hl:SetShown(live)
-		t:SetAlpha(live and 1 or 0.45)
+		t:SetAlpha((live or chosen) and 1 or 0.45)
 		t.name:SetTextColor(unpack(chosen and Look.GOLD or Look.WHITE))
 		-- the chosen one with a gold edge, its words readable (user,
 		-- 2026-12-13: a gold fill made them unreadable)
@@ -2594,25 +2757,23 @@ local widestFor, wide = {}, 0
 local wideGen = 0   -- one more when what the tables hold changes
 local gen, statsFor, statsNow = 0, nil, nil   -- gen: one more at each change of the data
 local function Measure(view)
-	local key = wideGen .. "|" .. tostring(RA.db.all) .. "|" .. tostring(ITEM_VIEW[view] and RA.db.future)
+	local key = wideGen .. "|" .. tostring(ITEM_VIEW[view] and RA.db.future)
 	if widestFor[view] == key then return end
 	widestFor[view] = key
 	local keepView, keepProf, keepItem = RA.db.view, RA.db.prof, RA.db.itemProf
 	RA.db.view = view
 	measuring = true
 	needW = 0
-	if ITEM_VIEW[view] then
-		RA.db.itemProf = nil   -- all of its professions
+	if view == "craft" then
+		RA.db.itemProf = nil   -- all of its professions, each measured apart (FillCraft)
 		pcall(RefreshOnce)
 	else
-		local profs = {}
-		for _, id in ipairs(Primaries()) do profs[#profs + 1] = id end
+		local profs = Primaries()
 		for _, id in ipairs(SECONDARY) do profs[#profs + 1] = id end
 		for _, id in ipairs(profs) do
-			RA.db.prof = id
-			pcall(RefreshOnce)
+			if view ~= "farm" then RA.db.prof = id pcall(RefreshOnce)
+			elseif TileLive(id) then RA.db.itemProf = id pcall(RefreshOnce) end
 		end
-		if view == "zones" then RA.db.prof = nil pcall(RefreshOnce) end
 	end
 	RA.db.tabWide[view] = needW
 	measuring = false
@@ -2631,8 +2792,8 @@ function UI.Refresh()
 end
 function UI.TogglePerf() perf = not perf return perf end
 function UI.RefreshNow()
-	-- widths kept from when the rows were smaller: measured anew, once
-	if RA.db.tabWideFont ~= 12 then RA.db.tabWide, RA.db.tabWideFont = nil, 12 end
+	-- widths kept from before the tables changed (18: 0s in the sums, # and Own): measured anew, once
+	if RA.db.tabWideFont ~= 18 then RA.db.tabWide, RA.db.tabWideFont = nil, 18 end
 	RA.db.tabWide = RA.db.tabWide or {}
 	for view in pairs(VIEWS) do
 		if not RA.db.tabWide[view] or view == View() then Measure(view) end
@@ -2654,12 +2815,21 @@ function UI.Remeasure() wideGen = wideGen + 1 end
 
 function RefreshOnce()
 	if not (main and main:IsShown()) then return end
-	local opts, none = Options()
+	local opts = Options()
 	if measuring then opts.search = nil end   -- the width is that of all
 	local view = View()
 	for k, tab in pairs(main.tabs) do tab:SetOn(k == view) end
 	UI.ListHead(view)
 	main.headBand:SetShown(view == "zones")
+	-- the tiles count every profession's recipes, learned or not: counted
+	-- again only when the data or the search changed, not on each move
+	local statsKey = gen .. "|" .. (opts.search or "")
+	if statsKey ~= statsFor then
+		statsFor = statsKey
+		statsNow = TileStats(RA.BuildZones({ all = true, hideKnown = true, search = opts.search }))
+	end
+	local stats = statsNow
+	if not measuring then UI.KeepProf(view, stats) end   -- Measure says itself which one
 	zoneOpen = RA.db.zonePart
 	if zoneOpen == nil or opts.search and opts.search ~= "" then zoneOpen = "zones" end
 	local boxH = view == "zones" and FillRankBox(RA.db.prof) or 0
@@ -2669,30 +2839,6 @@ function RefreshOnce()
 	main.tableTop = view == "zones" and TOP + boxH + (zoneOpen == "zones" and 22 or 0)
 		or TOP
 	main.scroll:SetPoint("TOPLEFT", EDGE, -main.tableTop)
-	-- the tiles count every profession's recipes, learned or not: counted
-	-- again only when the data or the search changed, not on each move
-	local statsKey = gen .. "|" .. (opts.search or "")
-	if statsKey ~= statsFor then
-		statsFor = statsKey
-		statsNow = TileStats(RA.BuildZones({ all = true, hideKnown = true, search = opts.search }))
-	end
-	local stats = statsNow
-	local s = RA.db.prof and stats[RA.db.prof]
-	if not ITEM_VIEW[view] and RA.db.prof and not TileLive(RA.db.prof, stats) then RA.db.prof = nil end
-	if ITEM_VIEW[view] and RA.db.itemProf and not TileLive(RA.db.itemProf, stats) then RA.db.itemProf = nil end
-	-- the recipes view always shows one profession: the first with recipes
-	if view == "recipes" and not RA.db.prof then
-		local order = {}
-		for _, id in ipairs(Primaries()) do order[#order + 1] = id end
-		for _, id in ipairs(SECONDARY) do order[#order + 1] = id end
-		for _, id in ipairs(order) do
-			local st = stats[id]
-			if st and st.now + st.later > 0 then RA.db.prof = id break end
-		end
-		if not RA.db.prof then
-			for _, id in ipairs(order) do if TileLive(id, stats) then RA.db.prof = id break end end
-		end
-	end
 	FillTiles(stats)
 	main.future:SetShown(ITEM_VIEW[view] or false)
 	main.colors:SetShown(view == "recipes")
@@ -2704,7 +2850,7 @@ function RefreshOnce()
 	end
 	local prof = RA.db.prof
 	if view == "recipes" then
-		zones = prof and RA.BuildZones({ all = opts.all or not RA.Skills()[prof], hideKnown = opts.hideKnown,
+		zones = prof and RA.BuildZones({ all = not RA.Skills()[prof], hideKnown = opts.hideKnown,
 			search = opts.search, prof = prof }) or {}
 		local counts = {}   -- how many of each colour, in all the parts
 		recipes = UI.Pick(RA.RecipesFrom(zones), counts)
@@ -2724,13 +2870,8 @@ function RefreshOnce()
 		if ns.Pins then ns.Pins.Refresh() end
 		return
 	end
-	if prof then
-		local one = { all = opts.all or not RA.Skills()[prof], hideKnown = opts.hideKnown,
-			search = opts.search, prof = prof }
-		zones = RA.BuildZones(one)
-	else
-		zones = RA.BuildZones(opts)
-	end
+	zones = RA.BuildZones({ all = not RA.Skills()[prof], hideKnown = opts.hideKnown,
+		search = opts.search, prof = prof })
 	SortZones()
 	FillTable()
 	if measuring then return end
@@ -2905,7 +3046,7 @@ local function Build()
 			head:SetScript("OnClick", function()
 				local s = sortBy
 				if s.key == col.key then s.desc = not s.desc
-				else s.key, s.desc = col.key, (col.key ~= "zone" and col.key ~= "dist" and col.key ~= "level") end
+				else s.key, s.desc = col.key, (col.key ~= "zone" and col.key ~= "level") end
 				UI.Refresh()
 			end)
 			head:SetScript("OnEnter", function(self)
@@ -2993,15 +3134,16 @@ local function Build()
 	main.LayTabs()
 
 	-- right of the search, in Farm and Craft alone: the recipes not learned yet
-	-- too (user, 2026-12-28: what they will bring)
-	local TICK = 14
+	-- too (user, 2026-12-28: what they will bring). As high as the search, its word
+	-- in the font of the tables' heads (user, 2026-12-28).
+	local TICK = 20
 	local future = Look.Check(main, TICK)
-	local word = Font(future, "GameFontNormal", unpack(Look.GOLD))
+	local word = Look.Big(Font(future, "GameFontNormal", unpack(Look.GOLD)))
 	word:SetPoint("LEFT", future, "RIGHT", 6, 0)
 	word:SetText(L.FUTURE)
 	local wordW = math.ceil(word:GetStringWidth())
 	future:SetPoint("LEFT", search, "RIGHT", 14, 0)
-	future:SetHitRectInsets(-4, -6 - wordW, -5, -5)
+	future:SetHitRectInsets(-4, -6 - wordW, 0, 0)
 	future:SetChecked(RA.db.future)
 	future:SetScript("OnClick", function(self)
 		RA.db.future = self:GetChecked() and true or nil

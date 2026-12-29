@@ -31,6 +31,7 @@ local T = {
 	LIMITED = "Vendors have it in limited stock only",
 	UNCHECKED = "(stock not seen yet)",
 	ALT = "Alt-click: waypoint and the map",
+	NEEDS = "Needs %s",            -- a vein or an herb you can't gather: Mining 230
 	HOLD_ALT = "Hold Alt: where to get it",
 	CTRL = "Ctrl-click: its recipes",
 	READING = "Used in: still reading the recipes",
@@ -866,7 +867,7 @@ function R.HowMade(item)
 	for i, r in ipairs(parts and parts.reagents or {}) do
 		list[i] = { item = r[1], count = r[2], price = RA.ReagentPrice and RA.ReagentPrice(r[1]) }
 	end
-	return { prof = e.prof, skill = e.skill, reagents = list }
+	return { prof = e.prof, skill = e.skill, spell = e.spell, reagents = list }
 end
 
 -- What it goes into, a profession a row (user, 2026-12-28): how many recipes,
@@ -1085,7 +1086,7 @@ local function Ruler(of)
 	end
 	return W, twoWide[key]
 end
--- A sum's numbers and coins, what is before them (a minus, goods) and its colour.
+-- A sum's numbers and coins, what is before them (a minus) and its colour.
 local function Split(text)
 	if not (text and text:find("MoneyFrame", 1, true)) then return end
 	local sum, from, to = { icon = {} }, nil, nil
@@ -1099,12 +1100,18 @@ local function Split(text)
 	end
 	if not from then return end
 	sum.before, sum.after = text:sub(1, from - 1), text:sub(to + 1)
+	-- goods and money: a text like any other, from the column's left. As part of the
+	-- sum they pushed every sum of the column away from its head (user, 2026-12-28)
+	if sum.before:find("|T", 1, true) then return end
 	local color, rest = sum.before:match("^(|c%x%x%x%x%x%x%x%x)(.*)$")
 	if color and sum.after == "|r" then sum.color, sum.before, sum.after = color, rest, "" end
 	return sum
 end
 -- The column's sums by its texts, its coins, and how far from the right each ends.
-local function Plan(texts, of)
+-- A number's place is as wide as the widest there (user, 2026-12-28: a column of
+-- 0s stood off its coins); alone: a cell lined up by itself, its column's others
+-- unknown, so any two digits.
+local function Plan(texts, of, alone)
 	local sums, icon, any = {}, {}, false
 	for k, text in ipairs(texts) do
 		local sum = Split(text)
@@ -1120,7 +1127,11 @@ local function Plan(texts, of)
 	for i = #UNITS, 1, -1 do
 		if icon[i] then
 			at[i], last = x, last or i
-			x = x + two + W("00" .. icon[i]) - W("00") + W("0 0") - W("00")
+			local most = alone and two or 0
+			for _, sum in ipairs(alone and {} or sums) do
+				if sum and sum.lead <= i then most = math.max(most, W(sum[i] or "0")) end
+			end
+			x = x + most + W("00" .. icon[i]) - W("00") + W("0 0") - W("00")
 		end
 	end
 	local function Text(sum, i)
@@ -1165,19 +1176,20 @@ local function Coined(fs)
 	end
 	return c
 end
--- A column's cells, all of one font. texts: others of the same column, not shown now.
-function R.LineCoins(cells, texts)
+-- A column's cells, all of one font. texts: others of the same column, not shown
+-- now; alone: one cell of a column whose others aren't given (Plan).
+function R.LineCoins(cells, texts, alone)
 	if not cells[1] then return end
 	local all = {}
 	for k, fs in ipairs(cells) do all[k] = coined[fs] and coined[fs].text or fs:GetText() or "" end
 	for _, text in ipairs(texts or {}) do all[#all + 1] = text end
-	local sums, at, last, Text, Width = Plan(all, cells[1])
+	local sums, at, last, Text, Width = Plan(all, cells[1], alone)
 	if not sums then return end
 	for k, fs in ipairs(cells) do
 		local sum = sums[k]
 		if sum then
 			local c = Coined(fs)
-			c.text, c.width, c.used = all[k], Width(sum), 0
+			c.text, c.width, c.used, c.lead = all[k], Width(sum), 0, sum.lead
 			for i = sum.lead, last - 1 do
 				if at[i] then
 					c.used = c.used + 1
@@ -1203,12 +1215,61 @@ function R.LineCoins(cells, texts)
 		end
 	end
 end
+-- A column's sums all of the same coins and as many digits, 0s where a sum has fewer:
+-- 20 00 over 04 50, so that none is moved from the left nor has a gap in it (user,
+-- 2026-12-29). Before LineCoins.
+function R.Zeros(cells)
+	local sums, lead, digits, coin = {}, #UNITS, {}, nil
+	for k, fs in ipairs(cells) do
+		local sum = Split(coined[fs] and coined[fs].text or fs:GetText())
+		sums[k] = sum or false
+		if sum then
+			lead = math.min(lead, sum.lead)
+			for i in ipairs(UNITS) do digits[i] = math.max(digits[i] or 1, #(sum[i] or "0")) end
+			coin = coin or sum.icon[sum.lead]
+		end
+	end
+	for k, fs in ipairs(cells) do
+		local sum = sums[k]
+		if sum then
+			local out = {}
+			for i = lead, #UNITS do
+				local n = sum[i] or "0"
+				out[#out + 1] = ("0"):rep(digits[i] - #n) .. n .. (sum.icon[i] or (coin:gsub("UI%-%a+Icon", "UI-" .. UNITS[i] .. "Icon")))
+			end
+			local text = sum.before .. table.concat(out, " ") .. sum.after
+			fs:SetText(sum.color and sum.color .. text .. "|r" or text)
+		end
+	end
+end
 function R.HasCoins(fs) return coined[fs] ~= nil and coined[fs].width ~= nil end
 -- How wide a cell's text is, with the coins beside it.
 function R.CellW(fs)
 	local c = coined[fs]
 	if c and c.width then return c.width * (fs.GetTextScale and fs:GetTextScale() or 1) end
 	return fs:GetStringWidth() or 0
+end
+-- The room of each sum of a column (its cells without the head), from the column's
+-- left; it ends there, so the coins stand under each other, the widest sum's start
+-- under the head. In a column that also has other currencies (Favor, goods) those
+-- with no gold go by themselves: 44 silver stood away from the left, where a dearer
+-- one's gold is, and the Favor beside at the left (user, 2026-12-28).
+function R.SumRoom(cells)
+	local mixed, most, room = false, {}, {}
+	for _, fs in ipairs(cells) do
+		-- a dash alone is no currency, nor the digits of its colour
+		if not R.HasCoins(fs) and (fs:GetText() or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):find("%d") then mixed = true break end
+	end
+	for _, fs in ipairs(cells) do
+		if R.HasCoins(fs) then
+			local kind = mixed and coined[fs].lead or 1
+			most[kind] = math.max(most[kind] or 0, math.ceil(R.CellW(fs)))
+		end
+	end
+	for _, fs in ipairs(cells) do
+		if R.HasCoins(fs) then room[fs] = most[mixed and coined[fs].lead or 1] end
+	end
+	return room
 end
 -- How wide a column of such texts will be. of: a text in its font.
 function R.CoinsW(texts, of)
@@ -1282,10 +1343,6 @@ local function Widen(tip, need, inset)
 	if Under(full) then tip:SetWidth(full) end
 end
 
--- numbers at their column's right edge (user, 2026-12-28); a column's name may
--- end in its block's number ("skill2")
-local RIGHT = { rate = true, price = true, recipes = true, levels = true, range = true, dist = true,
-	skill = true, craft = true, vendor = true, total = true, recipe = true }
 -- Place, from line `first`: each column as wide as what is in it, no more,
 -- also in a wider tooltip (user, 2026-12-25: no empty room in the columns).
 -- wide: tables one under another all as wide as the widest (user, 2026-12-28:
@@ -1296,8 +1353,9 @@ local function Place(tip, t, first, offset, wide)
 	local lines, made, widths = t.lines, t.made, t.widths
 	local n = #t.heads
 	if wide and wide > t.need then widths[1] = widths[1] + wide - t.need end
-	local x, total = {}, 0
+	local x, total, room = {}, 0, {}   -- room: of a column's sums of money
 	for ci = 1, n do
+		room[ci] = R.SumRoom(Under(t, ci, {}))
 		x[ci] = total + offset
 		total = total + widths[ci] + (ci < n and GAP or 0)
 	end
@@ -1306,12 +1364,13 @@ local function Place(tip, t, first, offset, wide)
 		anchor.raNext = _G[name .. "TextLeft" .. (first + li)]
 		for ci, fs in ipairs(made[li]) do
 			-- the text at its column's left, the same way in from its line
-			-- (user, 2026-12-13), or at its right (RIGHT)
+			-- (user, 2026-12-13), numbers too (2026-12-28); of the sums the widest,
+			-- the others' coins under its coins
 			-- a little over its text, in the room before the line: never cut
 			fs:SetWidth(widths[ci] + PADX - 1)
-			if RIGHT[t.heads[ci][1]:match("^%a+")] then
+			if room[ci][fs] then
 				fs:SetJustifyH("RIGHT")
-				fs:SetPoint("RIGHT", anchor, "LEFT", x[ci] + widths[ci], 0)
+				fs:SetPoint("RIGHT", anchor, "LEFT", x[ci] + room[ci][fs], 0)
 			else
 				fs:SetJustifyH("LEFT")
 				fs:SetPoint("LEFT", anchor, "LEFT", x[ci], 0)
@@ -1531,6 +1590,12 @@ function R.OnTooltipItem(tip, item)
 				tip:AddLine(GOLD .. T.QUEST .. ":|r " .. (s.name or "?"), 1, 1, 1)
 			elseif HEADS[s.kind] then
 				Add(Table(s))
+			end
+			-- a vein is no use without Mining (user, 2026-12-28)
+			local lacks = s.kind == "gather" and R.Lacks(item)
+			if lacks then
+				tip:AddLine("|cffff4040" .. T.NEEDS:format(lacks) .. "|r", 1, 1, 1)
+				Small(tip, tip:NumLines())
 			end
 			-- the click goes to the first one's place
 			if i == 1 and place then
@@ -2695,6 +2760,9 @@ local SORT_BY = {
 	end,
 	rate = function(e) return e.chance end,
 	price = function(e) return e.price end,
+	-- Farm's
+	median = function(e) return e.median end, nMedian = function(e) return e.nMedian end,
+	low = function(e) return e.low end, nLow = function(e) return e.nLow end,
 	trend = function(e) return e.trend and (e.trend.dir and e.trend.price or e.trend.last) end,
 	mobs = function(e) return #e.mobs end,
 	have = function(e) return e.have end,
@@ -2833,6 +2901,10 @@ function R.ReadRecipes()
 	reader:SetScript("OnUpdate", function() if not InCombatLockdown() then ReadSome(2) end end)
 end
 function R.IsUsed(item) return usedIn[item] ~= nil end
+function R.IsUsedBy(item, prof)
+	for _, u in ipairs(usedIn[item] or {}) do if u.prof == prof then return true end end
+	return false
+end
 function R.Reading() return not toRead or toRead[1] ~= nil end
 -- By profession, yours first, then those with the most recipes; each one's
 -- from the highest skill down: { { prof, mine, lo, hi, recipes }, ... }
@@ -2907,6 +2979,18 @@ local function NeedSkill(id)
 	return needOf[id]
 end
 R.NeedSkill = NeedSkill
+
+-- What you lack to gather an item from its nodes: "Mining 230"; nil: nothing, or
+-- it has none.
+function R.Lacks(item)
+	if not (ns.GatherNodes and ns.GatherNodes[item]) then return end
+	local _, _, _, _, _, class, sub = Instant(item)
+	local prof = class == 7 and sub == 9 and HERBALISM or MINING
+	local need, s = NeedSkill(item), RA.Skills and RA.Skills()[prof]
+	local rank = type(s) == "table" and s.rank or tonumber(s)
+	if s and not (need and rank and need > rank) then return end
+	return RA.ProfessionName(prof) .. (need and " " .. need or "")
+end
 
 local function Gathered(prof)
 	local out = {}
@@ -2988,10 +3072,12 @@ function R.CraftOf(spell, creates, have)
 end
 R.Bags, R.AhTrend = Bags, AhTrend
 
--- Farm: what your gathering professions bring in (prof: one of them):
--- price, move, how many you have, the mobs that drop it. Clicked: where to
+-- Farm: what your gathering professions bring in (prof: one of them): what it
+-- sells for, as Craft's (user, 2026-12-29), move, how many you have, the mobs that drop it. Clicked: where to
 -- get it, on the map. future: also what mobs drop of the reagents your recipes
--- not learned yet take, of any profession (user, 2026-12-28).
+-- not learned yet take, of any profession (user, 2026-12-28). A gem of a vein, an
+-- herb, a fish among them only when you can gather it: mobs have it once in
+-- thousands (user, 2026-12-28: Blue Sapphire was first with no Mining).
 function R.FarmList(prof, future)
 	local have = Bags()
 	local out = {}
@@ -3002,7 +3088,15 @@ function R.FarmList(prof, future)
 			for _, f in ipairs(future and RA.FutureRecipes(skill) or {}) do
 				local p = Parts(f.spell, f.item)
 				for _, r in ipairs(p and p.reagents or {}) do
-					if not items[r[1]] then items[r[1]] = "dropped" end
+					local id = r[1]
+					if not items[id] then
+						local node = ns.GatherNodes and ns.GatherNodes[id]
+						if node or FishZones(id) then
+							if node and not R.Lacks(id) or not node and RA.Skills()[FISHING] then items[id] = true end
+						else
+							items[id] = "dropped"
+						end
+					end
 				end
 			end
 		end
@@ -3014,12 +3108,16 @@ function R.FarmList(prof, future)
 			local npcs = DropNpcs(id) or Get("Item", "npcDrops", id)
 			local mobs = type(npcs) == "table" and npcs or {}
 			if how ~= "dropped" or #mobs > 0 then
-				out[#out + 1] = { item = id, price = AhPrice(id), trend = AhTrend(id), have = have[id] or 0, mobs = mobs }
+				local low, nLow, median, nMedian = Market(id)
+				out[#out + 1] = { item = id, low = low, nLow = nLow, median = median, nMedian = nMedian,
+					trend = AhTrend(id), have = have[id] or 0, mobs = mobs }
 			end
 		end
 	end
+	-- by the price shown; no median known: after those with one, by the lowest
 	table.sort(out, function(a, b)
-		if (a.price or -1) ~= (b.price or -1) then return (a.price or -1) > (b.price or -1) end
+		if (a.median or -1) ~= (b.median or -1) then return (a.median or -1) > (b.median or -1) end
+		if (a.low or -1) ~= (b.low or -1) then return (a.low or -1) > (b.low or -1) end
 		return a.item < b.item
 	end)
 	return out

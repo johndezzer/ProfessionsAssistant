@@ -458,9 +458,6 @@ local function Build()
 	Card(body, "zone", L.OPT_MAP_PINS, L.OPT_MAP_PINS_TIP,
 		function() return RA.db.mapPins end,
 		function(v) ns.UI.SetOption("mapPins", v) end)
-	Card(body, "all", L.OPT_ALL, L.OPT_ALL_TIP,
-		function() return RA.db.all end,
-		function(v) ns.UI.SetOption("all", v) end)
 
 	body:SetSize(CW, #cards * (CH + GAP) + 34)
 	local keyLabel = Text(body, "GameFontNormal", unpack(GOLD))

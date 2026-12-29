@@ -31,6 +31,7 @@ local function Known(spell)
 	if IsPlayerSpell then return IsPlayerSpell(spell) end
 	return IsSpellKnown and IsSpellKnown(spell)
 end
+RA.Known = Known
 
 local function Localized(t)
 	if type(t) ~= "table" then return nil end
@@ -816,7 +817,7 @@ end
 -- ------------------------------------------------------------ waypoints
 -- The game's own map pin (other addons' arrows follow it: Quest Assistant's,
 -- TomTom's "/way" too if installed) and the map opened on that zone.
--- dots: the map shows the places as dots, no mark of its own.
+-- dots: the map shows the places as dots, this one of them (ReagentMap.lua).
 function RA.Waypoint(map, x, y, title, dots)
 	local set = false
 	if C_Map.SetUserWaypoint and UiMapPoint then
@@ -839,7 +840,7 @@ function RA.Waypoint(map, x, y, title, dots)
 		if not WorldMapFrame:IsShown() and ToggleWorldMap then pcall(ToggleWorldMap) end
 		if WorldMapFrame:IsShown() then pcall(WorldMapFrame.SetMapID, WorldMapFrame, map) end
 	end
-	if ns.ReagentMap and not dots then ns.ReagentMap.Target(map, x, y, set) end
+	if ns.ReagentMap then ns.ReagentMap.Target(map, x, y, set, dots) end
 end
 
 -- ------------------------------------------------------------ by recipe
@@ -863,7 +864,7 @@ function RA.RecipesFrom(zones)
 				local rec = by[r.spell]
 				if not rec then
 					rec = { spell = r.spell, recipe = r.recipe, prof = r.prof, name = r.name, status = r.status,
-						count = 0, zones = {}, byZone = {} }
+						zones = {}, byZone = {} }
 					by[r.spell] = rec
 					out[#out + 1] = rec
 				end
@@ -874,9 +875,8 @@ function RA.RecipesFrom(zones)
 					rec.zones[#rec.zones + 1] = z
 				end
 				z.vendors[#z.vendors + 1] = v
-				rec.count = rec.count + 1
 				if v.yards and (not z.yards or v.yards < z.yards) then z.yards = v.yards end
-				if v.yards and (not rec.yards or v.yards < rec.yards) then rec.yards, rec.nearV = v.yards, v end
+				if v.yards and (not rec.yards or v.yards < rec.yards) then rec.yards = v.yards end
 			end
 		end
 	end
@@ -1144,7 +1144,7 @@ function RA.Ranks(prof)
 		local cap = recipe.rank and CAP[recipe.rank]
 		if cap and cap > (skill.maxRank or 0) and not byCap[cap]
 			and (not recipe.faction or recipe.faction == faction) then
-			byCap[cap] = { recipe = recipe, cap = cap }
+			byCap[cap] = { recipe = recipe, cap = cap, prof = prof }
 			out[#out + 1] = byCap[cap]
 		end
 	end

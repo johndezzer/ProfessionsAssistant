@@ -1,18 +1,22 @@
 -- Professions Assistant: the profession window's list and its Filter menu.
 --
 -- The menu gets the recipes' colours, by the chance of a skill-up: orange,
--- yellow, green (user, 2026-12-26), and red: not learned yet. None ticked: all
--- of them. The game's "Has skill up" is out, the colours say more. The game
+-- yellow, green (user, 2026-12-26), grey, and red: it needs more skill than you have.
+-- None ticked: all of them. Those not learned yet have a tick of their own, "Unlearned",
+-- and go by the same colours (user, 2026-12-29: red said both, too hard and not learned). The game's "Has skill up" is out, the colours say more. The game
 -- builds its list as always; what is not of a ticked colour is taken out of it
 -- after, and what is left sorted by the skill it needs (ReagentCost.lua).
 -- The skill a recipe needs is a filter too, in steps of 50 (user, 2026-12-26).
--- So is where it comes from: a trainer, a quest, a drop, a vendor (user, 2026-12-28).
+-- So is where it comes from: a trainer, a quest, a drop, a vendor (user, 2026-12-28);
+-- and what it is made of: cloth, herbs, leather, metal, dust, ore.
 -- "Flat list" takes the headings out: all recipes in one list by their skill.
+-- What is ticked in one submenu is any of those; the submenus and the ticks over them
+-- all at once: a recipe must pass each (user, 2026-12-29).
 -- Favourites stay whatever is filtered, by the colours or by the game's own
 -- filters (user, 2026-12-26); a search has none, as the game has it.
 --
--- The recipes you can learn yet stand among the known ones, red, sorted as
--- they are (user, 2026-12-26). Up to the skill your rank goes to; a search
+-- The recipes you can learn yet stand among the known ones, a book before the
+-- name, sorted as they are (user, 2026-12-26). Up to the skill your rank goes to; a search
 -- finds those above it too. A click opens it as any other, by the game itself.
 -- Before each name the skill the recipe needs, and the game's skill-up arrow.
 local _, ns = ...
@@ -39,11 +43,19 @@ end
 local function NextTicked(prof)
 	if RA.db.skillNext then return NextRange(prof) end
 end
+-- "Enough skill" in the menu (user, 2026-12-28): none that needs more than you have
+-- now, whatever else is ticked. Those you can learn already stay. The skill you
+-- have; nil unticked. What you know never needs more, so only future ones are asked.
+local function Mine(prof)
+	local have = RA.db.skillEnough and prof and RA.Skills()[prof]
+	return have and have.rank or nil
+end
 local function Between(skill, low, high) return low ~= nil and skill >= low and skill <= high end
--- low, high: what Next is ticked for, one more step beside the others.
+-- low, high: what Next is ticked for; a recipe must be in that and in a ticked step.
 local function RangeTicked(skill, low, high)
-	if not skill or skill <= 0 or Between(skill, low, high) then return true end   -- one we don't know stays
-	if not AnyRange() then return low == nil end
+	if not skill or skill <= 0 then return true end   -- one we don't know stays
+	if low and not Between(skill, low, high) then return false end
+	if not AnyRange() then return true end
 	return Ranges()[math.min(math.ceil(skill / STEP), math.ceil(TOP / STEP))] == true
 end
 
@@ -58,15 +70,150 @@ local function SourceTicked(spell)
 	return false
 end
 
-local function Any() return AnyColor() or AnyRange() or AnySource() end
+-- The window's profession as our data has it (its skill line).
+local function SkillLine(info)
+	for _, id in ipairs({ info.professionID or 0, info.parentProfessionID or 0 }) do
+		if (ns.Catalog or {})[id] then return id end
+	end
+	for _, id in ipairs(RA.Professions) do
+		if info.professionName and RA.ProfessionName(id) == info.professionName then return id end
+	end
+end
+
+-- What a profession mostly works with (user, 2026-12-28): cloth, herbs, leather,
+-- metal, dust, ore, from the simplest to the dearest, a filter of each one's own.
+-- { item, name, also = the same in another shape (a bolt, a hide, a tube), weak =
+-- what counts only in a recipe with none of the others (a grinding stone, an
+-- enchant of essences alone) }. A recipe goes with the dearest it takes: Felcloth
+-- Pants with Felcloth, not with their runecloth. A potion goes with each of its
+-- herbs (every). Cooking has no such thing.
+local CLOTH = { label = "cloth",
+	{ 2589, "Linen Cloth", also = { 2996 } }, { 2592, "Wool Cloth", also = { 2997 } }, { 4306, "Silk Cloth", also = { 4305 } },
+	{ 4338, "Mageweave Cloth", also = { 4339 } }, { 14047, "Runecloth", also = { 14048 } }, { 14256, "Felcloth" },
+	{ 14342, "Mooncloth" } }
+local METAL = { label = "metal",
+	{ 2840, "Copper Bar", also = { 4359, 4361 }, weak = { 2835, 3470, 4357 } },
+	{ 2842, "Silver Bar", also = { 4404 } },
+	{ 2841, "Bronze Bar", also = { 3576, 4371, 4375, 4382 }, weak = { 2836, 3478, 4364 } },
+	{ 3577, "Gold Bar", also = { 10558 } },
+	{ 3575, "Iron Bar", also = { 4387 }, weak = { 2838, 3486, 4377 } },
+	{ 3859, "Steel Bar", also = { 4389 } },
+	{ 6037, "Truesilver Bar" },
+	{ 3860, "Mithril Bar", also = { 10559, 10560, 10561 }, weak = { 7912, 7966, 10505 } },
+	{ 12359, "Thorium Bar", also = { 15994, 16000 }, weak = { 12365, 12644, 15992 } },
+	{ 11371, "Dark Iron Bar" }, { 12655, "Enchanted Thorium Bar" }, { 249726, "Azerothium Bar" },
+	{ 12360, "Arcanite Bar", also = { 16006 } }, { 251291, "Heavy Thorium Bar" }, { 251290, "Legionite Bar" } }
+local MAIN = {
+	[197] = CLOTH, [129] = CLOTH,     -- Tailoring, First Aid
+	[164] = METAL, [202] = METAL,     -- Blacksmithing, Engineering
+	[171] = { label = "herb", every = true,
+		{ 2447, "Peacebloom" }, { 765, "Silverleaf" }, { 2449, "Earthroot" }, { 785, "Mageroyal" }, { 2450, "Briarthorn" },
+		{ 2452, "Swiftthistle" }, { 249399, "Frilled Lichen" }, { 3820, "Stranglekelp" }, { 2453, "Bruiseweed" },
+		{ 3355, "Wild Steelbloom" }, { 3369, "Grave Moss" }, { 3356, "Kingsblood" }, { 3357, "Liferoot" },
+		{ 3818, "Fadeleaf" }, { 3821, "Goldthorn" }, { 3358, "Khadgar's Whisker" }, { 3819, "Wintersbite" },
+		{ 4625, "Firebloom" }, { 8831, "Purple Lotus" }, { 8153, "Wildvine" }, { 8836, "Arthas' Tears" },
+		{ 249424, "Rosecap" }, { 8838, "Sungrass" }, { 8839, "Blindweed" }, { 8845, "Ghost Mushroom" },
+		{ 8846, "Gromsblood" }, { 13464, "Golden Sansam" }, { 13463, "Dreamfoil" }, { 13465, "Mountain Silversage" },
+		{ 13466, "Plaguebloom" }, { 13467, "Icecap" }, { 13468, "Black Lotus" }, { 248821, "Demonsage" },
+		{ 248822, "Death Lotus" }, { 248823, "Marefoil" }, { 249274, "Stranglevine" } },
+	[165] = { label = "leather",
+		{ 2318, "Light Leather", also = { 783, 4231 }, weak = { 2934 } }, { 2319, "Medium Leather", also = { 4232, 4233 } },
+		{ 4234, "Heavy Leather", also = { 4235, 4236 } }, { 4304, "Thick Leather", also = { 8169, 8172 } },
+		{ 8170, "Rugged Leather", also = { 8171, 15407 } }, { 248825, "Fel Leather", also = { 248824 } } },
+	[333] = { label = "dust",
+		{ 10940, "Strange Dust", weak = { 10938, 10939, 10998, 10978 } },
+		{ 11083, "Soul Dust", weak = { 11082, 11134, 11084, 11138 } },
+		{ 11137, "Vision Dust", weak = { 11135, 11174, 11139, 11177 } },
+		{ 11176, "Dream Dust", weak = { 11175, 16202, 11178, 14343 } },
+		{ 16204, "Illusion Dust", weak = { 16203, 14344, 20725 } } },
+	[186] = { label = "ore",          -- smelting
+		{ 2770, "Copper Ore" }, { 2771, "Tin Ore", also = { 3576, 2840 } }, { 2775, "Silver Ore" },
+		{ 2772, "Iron Ore", also = { 3575 } }, { 2776, "Gold Ore" }, { 3858, "Mithril Ore" }, { 7911, "Truesilver Ore" },
+		{ 11370, "Dark Iron Ore" }, { 10620, "Thorium Ore", also = { 12359 } }, { 249426, "Pitchblende" },
+		{ 248815, "Heavy Thorium Ore" } },
+}
+-- item -> its place in the list; the weak ones apart
+for _, list in pairs(MAIN) do
+	list.at, list.weakAt = {}, {}
+	for i, m in ipairs(list) do
+		list.at[m[1]] = i
+		for _, item in ipairs(m.also or {}) do list.at[item] = i end
+		for _, item in ipairs(m.weak or {}) do list.weakAt[item] = i end
+	end
+end
+-- The open window's profession and its list; the ticks, by item, are kept for
+-- each profession apart.
+local function Main()
+	local page = ProfessionsFrame and ProfessionsFrame.CraftingPage
+	local info = page and page.professionInfo
+	local prof = info and SkillLine(info)
+	return MAIN[prof or 0], prof
+end
+local function MainTicks(prof)
+	local all = RA.db.recipeMain
+	all[prof] = all[prof] or {}
+	return all[prof]
+end
+local function AnyMain()
+	local list, prof = Main()
+	return list ~= nil and next(MainTicks(prof)) ~= nil
+end
+local function MainTicked(spell)
+	local list, prof = Main()
+	local ticks = list and MainTicks(prof)
+	if not (ticks and next(ticks)) then return true end
+	local parts = ns.Reagents.Parts(spell)
+	if not parts then return true end   -- the game hasn't told yet: it stays
+	local best, weak
+	for _, r in ipairs(parts.reagents) do
+		local at, less = list.at[r[1]], list.weakAt[r[1]]
+		if at and list.every and ticks[list[at][1]] then return true end
+		if at and (not best or at > best) then best = at end
+		if less and (not weak or less > weak) then weak = less end
+	end
+	best = best or weak
+	return best ~= nil and not list.every and ticks[list[best][1]] == true
+end
+-- Whether any recipe of the profession takes it; all of them while the recipes
+-- are still being read.
+local function MainUsed(m, prof)
+	local R = ns.Reagents
+	if R.Reading() or R.IsUsedBy(m[1], prof) then return true end
+	for _, items in ipairs({ m.also or {}, m.weak or {} }) do
+		for _, item in ipairs(items) do if R.IsUsedBy(item, prof) then return true end end
+	end
+	return false
+end
+-- By the game's name, in its language; ours till it has the item.
+local function MainName(m)
+	local name = C_Item.GetItemInfo(m[1])
+	if not name and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(m[1]) end
+	return name or m[2]
+end
+
+local function Any() return AnyColor() or AnyRange() or AnySource() or AnyMain() end
 
 -- The game's difficulties by our names; a recipe of no other is grey.
-local ORDER = { "red", "orange", "yellow", "green" }   -- in the menu
+local ORDER = { "red", "orange", "yellow", "green", "grey" }   -- in the menu, the hardest first
 local function NameOf(difficulty)
 	local D = Enum.TradeskillRelativeDifficulty
 	return (difficulty == D.Optimal and "orange") or (difficulty == D.Medium and "yellow")
 		or (difficulty == D.Easy and "green") or nil
 end
+
+-- One still to learn has the colour it would have learned, red only while your skill
+-- is too low for it (user, 2026-12-29); the menu's Color and Recommended go by that, as
+-- by the known ones'. By our numbers, where they lack by the game's word.
+local function FutureName(info)
+	local recipe, prof = RA.RecipeDetails(info.recipeID)
+	local color = recipe and RA.SkillColor(info.recipeID, recipe, prof)
+	if color == RA.STATUS_COLOR.skill then return "red" end
+	for _, name in ipairs(ORDER) do
+		if color and color == RA.HUE[name] then return name end
+	end
+	return NameOf(info.relativeDifficulty) or "grey"
+end
+local function FutureTicked(info) return not AnyColor() or Ticked()[FutureName(info)] == true end
 
 local FAVORITES = -1   -- the category the game puts them under
 
@@ -80,10 +227,10 @@ local function Prune(node, low, high)
 		local data = child:GetData()
 		local keep
 		if data.recipeInfo then
-			local name = NameOf(data.recipeInfo.relativeDifficulty)
+			local name = NameOf(data.recipeInfo.relativeDifficulty) or "grey"
 			local recipe = RA.RecipeDetails(data.recipeInfo.recipeID)
-			keep = (not AnyColor() or name ~= nil and Ticked()[name] == true) and RangeTicked(recipe and recipe.skill, low, high)
-				and SourceTicked(data.recipeInfo.recipeID)
+			keep = (not AnyColor() or Ticked()[name] == true) and RangeTicked(recipe and recipe.skill, low, high)
+				and SourceTicked(data.recipeInfo.recipeID) and MainTicked(data.recipeInfo.recipeID)
 		elseif data.categoryInfo then
 			keep = data.categoryInfo.categoryID == FAVORITES or Prune(child, low, high)
 		end
@@ -144,16 +291,6 @@ local function SlotTicked(ticked, item)
 		found = found or on ~= nil
 	end
 	return own or not found
-end
-
--- The window's profession as our data has it (its skill line).
-local function SkillLine(info)
-	for _, id in ipairs({ info.professionID or 0, info.parentProfessionID or 0 }) do
-		if (ns.Catalog or {})[id] then return id end
-	end
-	for _, id in ipairs(RA.Professions) do
-		if info.professionName and RA.ProfessionName(id) == info.professionName then return id end
-	end
 end
 
 -- Into a node of the tree at a place, without the game sorting it again.
@@ -218,19 +355,19 @@ local function AddFuture(page, root)
 	local search = box:HasText() and box:GetText():lower() or nil
 	local future, reach = RA.FutureRecipes(prof)
 	local low, high = NextTicked(prof)
-	local unlearned = not AnyColor() or Ticked().red == true
-	-- those above your rank only for a search or a ticked step of skill; those
-	-- of Next whatever the colours
+	local mine = Mine(prof)
+	-- those above your rank only for a search, Next or a ticked step of skill
 	local function Wanted(skill)
-		return Between(skill, low, high) or unlearned and (search or AnyRange() or skill <= reach)
-			and RangeTicked(skill, low, high)
+		if mine and skill > mine then return false end
+		return (search or low or AnyRange() or skill <= reach) and RangeTicked(skill, low, high)
 	end
 	local slots = TickedSlots()
 	for i, entry in ipairs(future) do
-		if not recipes[entry.spell] and Wanted(entry.skill) and SlotTicked(slots, entry.item) and SourceTicked(entry.spell) then
+		if not recipes[entry.spell] and Wanted(entry.skill) and SlotTicked(slots, entry.item) and SourceTicked(entry.spell)
+			and MainTicked(entry.spell) then
 			local info = C_TradeSkillUI.GetRecipeInfo(entry.spell)
 			local id = info and info.name and info.categoryID
-			if id and not info.learned and (not search or info.name:lower():find(search, 1, true)) then
+			if id and not info.learned and FutureTicked(info) and (not search or info.name:lower():find(search, 1, true)) then
 				local heading = headings[id] or Heading(page, root, headings, group, id)
 				if heading then
 					local nodes = heading:GetNodes()
@@ -282,12 +419,21 @@ end
 
 -- Recommended (user, 2026-12-28): the recipes that raise your skill the
 -- cheapest, five of them, on top of the list under the favourites; the same
--- recipes stay under their headings too. Orange and yellow ones, by the game's
--- own word, by what the list says at their right (ns.NetCost, ReagentCost.lua). Whatever is filtered, as the favourites.
+-- recipes stay under their headings too. Orange and yellow ones, as
+-- the list colours them, by what the list says at their right (ns.NetCost, ReagentCost.lua). Only of those the
+-- filters let through (user, 2026-12-29): the ones in the list, but for the favourites.
 -- With your skill at its cap none raises it: the next rank and who teaches it
 -- instead (user, 2026-12-28: the section was gone without a word). Second of
 -- what it returns; at the last cap nothing.
 local RECOMMENDED, MOST = -2, 5
+local listed = {}   -- by id: what the filters let through
+local function Listed(node)
+	for _, child in ipairs(node:GetNodes()) do
+		local data = child:GetData()
+		if data.recipeInfo then listed[data.recipeInfo.recipeID] = true
+		elseif not (data.categoryInfo and data.categoryInfo.categoryID == FAVORITES) then Listed(child) end
+	end
+end
 local function Best(page)
 	local C, prof = C_TradeSkillUI, SkillLine(page.professionInfo)
 	local have = prof and RA.Skills()[prof]
@@ -298,7 +444,7 @@ local function Best(page)
 	end
 	local out, there = {}, {}
 	local function Add(info, color, future)
-		if not (info and info.name and (color == "orange" or color == "yellow")) or there[info.recipeID] or info.disabled or info.isRecraft then return end
+		if not (info and info.name and listed[info.recipeID] and (color == "orange" or color == "yellow")) or there[info.recipeID] or info.disabled or info.isRecraft then return end
 		there[info.recipeID] = true
 		local wait = C.GetRecipeCooldown and C.GetRecipeCooldown(info.recipeID)
 		if type(wait) == "number" and wait > 0 then return end
@@ -316,7 +462,7 @@ local function Best(page)
 	for _, entry in ipairs((RA.FutureRecipes(prof))) do
 		if entry.status == "now" then
 			local info = C.GetRecipeInfo(entry.spell)
-			if info and not info.learned then Add(info, NameOf(info.relativeDifficulty), entry) end
+			if info and not info.learned then Add(info, FutureName(info), entry) end
 		end
 	end
 	table.sort(out, function(a, b)
@@ -479,17 +625,19 @@ end
 
 -- Whether any was put in.
 local function Future(page, provider)
-	if AnyColor() and not Ticked().red and not NextTicked(SkillLine(page.professionInfo)) or GameFilters() or C_TradeSkillUI.IsRuneforging() or C_TradeSkillUI.IsTradeSkillGuild()
+	if not RA.db.skillUnlearned or GameFilters() or C_TradeSkillUI.IsRuneforging() or C_TradeSkillUI.IsTradeSkillGuild()
 		or not Professions.InLocalCraftingMode() then return false end
 	return Quietly(AddFuture, page, provider)
 end
 
 -- Left of each name: the skill it needs, and the game's arrow with its tooltip,
--- the chance of a skill-up; the name in that chance's colour too, a future one
--- red (user, 2026-12-26: the arrow and the colour are hints, both stay), or grey
--- if it would no longer raise your skill (user, 2026-12-28).
+-- the chance of a skill-up; the name in that chance's colour too (user, 2026-12-26:
+-- the arrow and the colour are hints, both stay). One not learned yet has a book in
+-- the arrow's place (user, 2026-12-29).
 local numbers, tints = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
-local RED = RA.STATUS_COLOR.skill
+local books = setmetatable({}, { __mode = "k" })
+local BOOK = "Interface\\Icons\\INV_Misc_Book_09"
+local BOOK_X, BOOK_W = 25, 13   -- its middle, between the number (16) and the name (34)
 local COLORS = { orange = DIFFICULT_DIFFICULTY_COLOR, yellow = FAIR_DIFFICULTY_COLOR, green = EASY_DIFFICULTY_COLOR }
 local SKILL, ARROW = 16, 2   -- the number's right edge; the arrow's frame, itself at its right
 -- The numbers hidden by the tick over them (ReagentCost.lua): the arrow and the
@@ -522,41 +670,40 @@ local function Row(row, node)
 			if color ~= HIGHLIGHT_FONT_COLOR then Tint(self) end
 		end)
 	end
-	local recipe, prof = RA.RecipeDetails(info.recipeID)
+	local recipe = RA.RecipeDetails(info.recipeID)
 	local skill = recipe and recipe.skill or 0
 	number:SetText(skill > 0 and skill or "")
 	number:SetShown(not RA.db.hideLevels)
 	local name = NameOf(info.relativeDifficulty)
 	local color = COLORS[name]
-	local grey = data.future and recipe and RA.SkillColor(info.recipeID, recipe, prof) == RA.HUE.grey
-	tints[row] = grey and RA.HUE.grey or data.future and RED or color and { color:GetRGB() } or nil
+	local future = data.future and FutureName(info)
+	tints[row] = future and (RA.HUE[future] or RA.STATUS_COLOR.skill) or color and { color:GetRGB() } or nil
 	if tints[row] then number:SetTextColor(unpack(tints[row])) else number:SetTextColor(0.5, 0.5, 0.5) end
 	row:SetLabelFontColors(row:GetLabelColor())   -- the game's, then ours over it
 	row.SkillUps:ClearAllPoints()
 	row.SkillUps:SetPoint("LEFT", row, "LEFT", ARROW - ns.ListShift(), name == "orange" and 1 or 0)
-	if data.future then row.SkillUps:Hide() end
+	local book = books[row]
+	if future and not book then
+		book = row:CreateTexture(nil, "OVERLAY")
+		book:SetTexture(BOOK)
+		book:SetTexCoord(0.08, 0.92, 0.08, 0.92)   -- without the icon's own border
+		book:SetSize(BOOK_W, BOOK_W)
+		books[row] = book
+	end
+	if future then
+		row.SkillUps:Hide()
+		book:ClearAllPoints()
+		book:SetPoint("CENTER", row, "LEFT", BOOK_X - ns.ListShift(), 0)
+	end
+	if book then book:SetShown(future ~= nil and future ~= false) end   -- the row is used again for the others
 end
 
 -- The next rank's row under Recommended: "Learn Artisan: Annora, Uldaman", how far;
 -- a click: the way there. The game uses the bare rows again as spacing ones.
 local rankRows = setmetatable({}, { __mode = "k" })
+-- As in our own window (user, 2026-12-28: its card in place of a tooltip of text).
 local function RankTip(self)
-	local rank = self.rank
-	local w, from = rank.where, ns.RankFrom(rank)
-	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-	GameTooltip:AddLine(L.RANK_NEXT .. ": " .. rank.name, 1, 0.82, 0)
-	GameTooltip:AddLine(L.RANK_CAPPED:format(rank.cap), 1, 1, 1, true)
-	GameTooltip:AddLine(" ")
-	GameTooltip:AddDoubleLine(from, w and w.name or "", 0.75, 0.75, 0.75, 1, 1, 1)
-	if w and w.zone then GameTooltip:AddDoubleLine(L.COL_ZONE, w.zone, 0.75, 0.75, 0.75, 1, 1, 1) end
-	if w and w.x then
-		GameTooltip:AddDoubleLine(w.entrance and L.ENTRANCE .. ", " .. (RA.ZoneName(w.map) or "") or L.LIST_COL_WHERE,
-			("%.1f, %.1f"):format(w.x, w.y), 0.75, 0.75, 0.75, 1, 1, 1)
-	end
-	local level = rank.recipe.level or 0   -- the skill it needs is under the cap
-	if level > (UnitLevel("player") or 0) then GameTooltip:AddDoubleLine(L.RCOL_LEVEL, level, 0.75, 0.75, 0.75, unpack(RED)) end
-	if w and w.x then GameTooltip:AddLine(L.RANK_CLICK, 0.5, 0.8, 1) end
-	GameTooltip:Show()
+	ns.RankCard(self, self.rank, self.rank.prof):SetPoint("TOPLEFT", self, "BOTTOMLEFT", 0, -4)
 end
 local function RankRow(row, node)
 	local data = node and node.GetData and node:GetData()
@@ -579,7 +726,7 @@ local function RankRow(row, node)
 		b.text:SetWordWrap(false)
 		b:SetScript("OnClick", function(self) ns.RankWaypoint(self.rank) end)
 		b:SetScript("OnEnter", RankTip)
-		b:SetScript("OnLeave", GameTooltip_Hide)
+		b:SetScript("OnLeave", ns.CardHide)
 		rankRows[row] = b
 	end
 	b.rank = rank
@@ -606,6 +753,8 @@ local function AfterInit(page)
 	local left = pruned and Prune(provider:GetRootNode(), low, high)
 	local back = info and Favorites(page, provider)
 	local added = info and Future(page, provider)
+	wipe(listed)
+	Listed(provider:GetRootNode())
 	local flat = info and Flat(page, provider)
 	local best = info and Recommended(page, provider)
 	if flat then Quietly(HeadOthers, page, provider) end
@@ -673,6 +822,17 @@ local function Attach()
 		offset = list.ScrollBox:GetDataProvider() and list.ScrollBox:GetDerivedScrollOffset() or nil
 	end)
 	hooksecurefunc(page, "Init", AfterInit)
+	-- Opened at a recipe that a search or a filter keeps out of the list: shown all
+	-- the same, the game would show the one before (user, 2026-12-28: a click in Craft)
+	hooksecurefunc(page, "Init", function()
+		local open = page.professionInfo and page.professionInfo.openRecipeID
+		if not open then return end
+		local shown = page.SchematicForm:GetRecipeInfo()
+		local first = shown and Professions.GetFirstRecipe(shown) or shown
+		if shown and (shown.recipeID == open or first.recipeID == open) then return end
+		local info = C_TradeSkillUI.GetRecipeInfo(open)
+		if info then page:SelectRecipe(info, true) end   -- true: not looked for in the list
+	end)
 	hooksecurefunc(page, "SelectRecipe", function(_, recipe)
 		chosen = recipe and recipe.favoritesInstance == "recommended" and recipe.recipeID or nil
 	end)
@@ -711,8 +871,10 @@ local function Attach()
 		if C.GetOnlyShowSkillUpRecipes() then C.SetOnlyShowSkillUpRecipes(false) end
 	end
 
-	local WRAP = { orange = COLORS.orange, yellow = COLORS.yellow, green = COLORS.green, red = CreateColor(unpack(RED)) }
-	local TEXTS = { orange = L.FILTER_ORANGE, yellow = L.FILTER_YELLOW, green = L.FILTER_GREEN, red = L.FILTER_RED }
+	local WRAP = { orange = COLORS.orange, yellow = COLORS.yellow, green = COLORS.green, red = CreateColor(unpack(RA.STATUS_COLOR.skill)),
+		grey = CreateColor(unpack(RA.HUE.grey)) }
+	local TEXTS = { orange = L.FILTER_ORANGE, yellow = L.FILTER_YELLOW, green = L.FILTER_GREEN, red = L.COLOR_NAMES.red,
+		grey = L.COLOR_NAMES.grey }
 	local function IsTicked(name) return Ticked()[name] == true end
 	local function Toggle(name)
 		Ticked()[name] = not Ticked()[name] or nil
@@ -733,7 +895,8 @@ local function Attach()
 			place = place + 1
 		end
 		-- no submenu's (user, 2026-12-28); Flat list the last of the ticks
-		local low, high = NextRange(page.professionInfo and SkillLine(page.professionInfo))
+		local line = page.professionInfo and SkillLine(page.professionInfo)
+		local low, high = NextRange(line)
 		if low then
 			root:Insert(MenuUtil.CreateCheckbox(L.FILTER_NEXT:format(low, high), function() return RA.db.skillNext == true end, function()
 				RA.db.skillNext = not RA.db.skillNext
@@ -741,6 +904,21 @@ local function Attach()
 			end), place)
 			place = place + 1
 		end
+		local have = line and RA.Skills()[line]
+		if have then
+			root:Insert(MenuUtil.CreateCheckbox(L.FILTER_ENOUGH:format(have.rank), function() return RA.db.skillEnough == true end, function()
+				RA.db.skillEnough = not RA.db.skillEnough
+				Rebuild()
+			end), place)
+			place = place + 1
+		end
+		-- its book is the one before their names in the list
+		root:Insert(MenuUtil.CreateCheckbox(("|T%s:13:13:0:0:64:64:5:59:5:59|t %s"):format(BOOK, L.FILTER_UNLEARNED),
+			function() return RA.db.skillUnlearned == true end, function()
+				RA.db.skillUnlearned = not RA.db.skillUnlearned
+				Rebuild()
+			end), place)
+		place = place + 1
 		-- no prices without Auctionator, so none to recommend
 		if ns.ListPrice and ns.ListPrice() then
 			root:Insert(MenuUtil.CreateCheckbox(L.RECOMMENDED, function() return not RA.db.hideRecommended end, function()
@@ -779,6 +957,21 @@ local function Attach()
 				Rebuild()
 			end, name)
 		end
+		local list, prof = Main()
+		if list then
+			local mains, ticks, lines = root:CreateButton(L.FILTER_MAIN[list.label]), MainTicks(prof), 0
+			for _, m in ipairs(list) do
+				-- one ticked stays, to untick it
+				if ticks[m[1]] or MainUsed(m, prof) then
+					lines = lines + 1
+					mains:CreateCheckbox(MainName(m), function(key) return MainTicks(prof)[key] == true end, function(key)
+						MainTicks(prof)[key] = not MainTicks(prof)[key] or nil
+						Rebuild()
+					end, m[1])
+				end
+			end
+			if lines > 18 then mains:SetScrollMode(400) end   -- the herbs
+		end
 	end
 	Menu.ModifyMenu("MENU_PROFESSIONS_FILTER", function(owner, root)
 		if owner ~= dropdown then return end
@@ -786,17 +979,20 @@ local function Attach()
 		ns.DressMenu(root)   -- in our look, as the map's
 	end)
 
-	-- the red cross on the Filter button: there with a colour, a skill or a source ticked or
-	-- Next not, and it puts them back as they are at first: Next alone
+	-- the red cross on the Filter button: there with a colour, a skill, a source or a material ticked,
+	-- or Next, Enough skill or Unlearned not, and it puts them back as they are at first: those three alone
+	local function AsAtFirst() return not Any() and RA.db.skillEnough and RA.db.skillNext and RA.db.skillUnlearned end
 	hooksecurefunc(dropdown, "ValidateResetState", function(self)
-		if Any() or not RA.db.skillNext then self.ResetButton:Show() end
+		if not AsAtFirst() then self.ResetButton:Show() end
 	end)
 	dropdown.ResetButton:HookScript("OnClick", function()
-		if not Any() and RA.db.skillNext then return end
-		RA.db.skillNext = true
+		if AsAtFirst() then return end
+		RA.db.skillNext, RA.db.skillEnough, RA.db.skillUnlearned = true, true, true
 		wipe(Ticked())
 		wipe(Ranges())
 		wipe(Sources())
+		local list, prof = Main()
+		if list then wipe(MainTicks(prof)) end
 		Rebuild()
 	end)
 	dropdown:ValidateResetState()
@@ -807,9 +1003,14 @@ RA.OnChange(function(event)
 	if event ~= "PLAYER_LOGIN" then return end
 	if type(RA.db.skillColors) ~= "table" then RA.db.skillColors = {} end
 	if RA.db.skillNext == nil then RA.db.skillNext = true end   -- ticked at first (user, 2026-12-28); false: unticked
+	if RA.db.skillEnough == nil then RA.db.skillEnough = true end   -- so is this one (user, 2026-12-29)
+	-- and Unlearned (user, 2026-12-29); till then the red tick was it, now that is another thing
+	if RA.db.skillUnlearned == nil then RA.db.skillUnlearned, RA.db.skillColors.red = true, nil end
 	RA.db.skillMine = nil   -- "Up to mine", a tick no longer there
 	if type(RA.db.skillRanges) ~= "table" then RA.db.skillRanges = {} end
 	if type(RA.db.recipeFrom) ~= "table" then RA.db.recipeFrom = {} end
+	if type(RA.db.recipeMain) ~= "table" then RA.db.recipeMain = {} end
+	RA.db.recipeCloth = nil   -- the cloths alone, before the other professions had theirs
 	-- the game loads its window when it is first opened; a client with the
 	-- old window never does
 	if EventUtil and EventUtil.ContinueOnAddOnLoaded then
