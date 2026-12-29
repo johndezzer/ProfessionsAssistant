@@ -761,15 +761,12 @@ function RA.SkillColor(spell, recipe, prof)
 	return (have.rank >= at[2] and HUE.grey) or (have.rank >= (at[1] + at[2]) / 2 and HUE.green)
 		or (have.rank >= at[1] and HUE.yellow) or HUE.orange
 end
--- Its name: that colour too, but red while you can't learn it, for whatever reason.
--- One that would no longer raise your skill is grey all the same (user, 2026-12-28).
-function RA.RecipeColor(r)
-	local c = RA.SkillColor(r.spell, r.recipe, r.prof)
-	if c ~= HUE.grey and r.status ~= "now" and r.status ~= "known" then return RA.STATUS_COLOR[r.status] end
-	return c
-end
--- That colour by its name in HUE, "red" for what can't be learned yet; "white":
--- the game's numbers for it are not known.
+-- Its name: that colour too, as in the profession window. Red only for want of skill;
+-- a reputation you lack is in its tooltip (user, 2026-12-29: all in these lists are
+-- still to learn, and stood there red one after another).
+function RA.RecipeColor(r) return RA.SkillColor(r.spell, r.recipe, r.prof) end
+-- That colour by its name in HUE, "red" for what needs more skill; "white": the game's
+-- numbers for it are not known.
 RA.HUE = HUE
 function RA.RecipeHue(r)
 	local c = RA.RecipeColor(r)

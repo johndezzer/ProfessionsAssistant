@@ -42,9 +42,9 @@ first with something to show; Farm and Craft each remember their own. Below, two
 - **Recipes tab.** The chosen profession's recipes from the lowest skill
   up, sold by vendors or taught by trainers, each with its cost and the
   nearest zone that has it. A recipe's colour is how hard
-  it is at your skill, as the game's: orange, yellow, green, grey; red, you can't
-  learn it yet, unless it would no longer raise your skill: then grey too. Click a
-  recipe to see
+  it is at your skill, as the game's: orange, yellow, green, grey; red, it
+  needs more skill than you have. What else you lack to learn it, a reputation, is
+  in its tooltip. Click a recipe to see
   every zone that has it and who sells or teaches it there, the place and how
   far, your continent first. The cost is the trainer's fee, or the price you saw at a vendor
   (remembered for all your characters), an estimate until you've seen it. Sold
@@ -66,8 +66,8 @@ first with something to show; Farm and Craft each remember their own. Below, two
   levels, and recipes now / later. Click a zone to see who is there, how far,
   and what each has for you. Handy when you're heading to a town
   anyway. The list stands in two halves side by side.
-- **Colours.** Green: learn it now. Red: not yet (more skill, a level or
-  reputation). Grey: you know it.
+- **Colours.** The numbers: green, to learn now; red, not yet (more skill, a level or
+  reputation). A recipe: how hard it is, as in the Recipes tab. Grey: you know it.
 
 ### Recipes that drop
 
