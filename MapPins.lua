@@ -74,9 +74,10 @@ function RecipeAssistantPinMixin:Light(on)
 end
 
 -- A vendor's bag is brown, as the map is, and wasn't seen on it (user,
--- 2026-12-28): in our turquoise, its light twice, a dark edge around it. The
--- other kinds as they are; the map uses a pin again for another kind.
-local BAG = { 0.40, 0.95, 1 }
+-- 2026-12-28): bright gold (user, 2026-12-29: not turquoise), its light twice, a
+-- dark edge around it. The other kinds as they are; the map uses a pin again for
+-- another kind.
+local BAG = { 1, 0.76, 0.18 }
 function RecipeAssistantPinMixin:Sizes(size)
 	self.Icon:SetSize(size, size)
 	if self.edge then
