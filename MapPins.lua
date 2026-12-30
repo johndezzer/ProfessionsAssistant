@@ -1316,15 +1316,15 @@ do
 
 	-- The columns by all there is, a closed zone's too: the list keeps its width.
 	local function Widths(zones)
-		local HEAD = ns.Look.HEAD
-		local zone = { Wide(L.COL_LEVEL, HEAD), Wide(L.COL_NOW, HEAD), Wide(L.COL_LATER, HEAD) }
+		-- no Now and Later here, all in one size of letters (user, 2026-12-30)
+		local level = Wide(L.COL_LEVEL)
 		-- the profession apart from the skill, no coordinates (user, 2026-12-28)
 		local rec = { Wide(L.RCOL_PROF) + ARROW, Wide(L.RCOL_SKILL), Wide(L.RCOL_COST) }
-		local names, recipes, seen = Wide(L.COL_ZONE, HEAD), Wide(L.RCOL_RECIPE), {}
+		local names, recipes, seen = Wide(L.COL_ZONE), Wide(L.RCOL_RECIPE), {}
 		local costs = {}
 		for _, z in ipairs(zones) do
-			names = math.max(names, Wide("+ " .. z.name, HEAD))
-			for k, key in ipairs({ "levels", "now", "later" }) do zone[k] = math.max(zone[k], Wide(tostring(z[key]), HEAD)) end
+			names = math.max(names, Wide("+ " .. z.name))
+			level = math.max(level, Wide(z.levels))
 			for _, p in ipairs(z.points) do
 				recipes = math.max(recipes, Wide(p.quest or p.name or "") + 20)   -- its icon
 				for _, r in ipairs(p.recipes) do
@@ -1340,14 +1340,17 @@ do
 		end
 		Wide("")   -- in the rows' font
 		rec[3] = math.max(rec[3], ns.Reagents.CoinsW(costs, measure))
-		return zone, rec, math.max(names + zone[1] + zone[2] + zone[3] + 30, recipes + rec[1] + rec[2] + rec[3] + 30) + 14, costs
+		-- Level over Skill, as wide; over Cost nothing, the line before it goes on (user,
+		-- 2026-12-30)
+		rec[2] = math.max(rec[2], level)
+		local zone = { rec[2], rec[3] }
+		return zone, rec, math.max(names + zone[1] + zone[2] + 20, recipes + rec[1] + rec[2] + rec[3] + 30) + 14, costs
 	end
 
 	-- full: as large as the room, over the quest log; bar: with room for the bar
 	local function Fill(zones, room, most, full, bar)
 		local Look = ns.Look
 		local GOLD, WHITE = Look.GOLD, Look.WHITE
-		local NOW, LATER = RA.STATUS_COLOR.now, RA.STATUS_COLOR.skill
 		-- over the quest log its picture is behind the rows, as behind the log's: no
 		-- ground of their own, only a light band under an NPC (user, 2026-12-28)
 		local well, band = Look.WELL, BAND
@@ -1406,8 +1409,8 @@ do
 			local isOpen = z.map == at
 			if isOpen and i > 1 then y = y + APART end
 			local top = y
-			Add("zone", ZONE_H, { { (isOpen and "- " or "+ ") .. z.name, isOpen and GOLD or WHITE }, { z.levels, ZoneColor(z) },
-				{ z.now > 0 and z.now or "", NOW }, { z.later > 0 and z.later or "", LATER } }, zoneW, 6, Look.HEAD,
+			Add("zone", ZONE_H, { { (isOpen and "- " or "+ ") .. z.name, isOpen and GOLD or WHITE }, { z.levels, ZoneColor(z) }, { "", WHITE } },
+				zoneW, 6, "GameFontHighlight",
 				isOpen and Look.PICKED or nil).zone = z.map
 			if isOpen then
 				list.openAt = top
@@ -1443,7 +1446,9 @@ do
 		if not headed then list.recHead:Hide() end   -- not before: its menu would close
 		list.head:SetSize(w, ZONE_H)
 		Cells(list.head, w, { Head(zoneSort, "name", L.COL_ZONE), Head(zoneSort, "levels", L.COL_LEVEL),
-			Head(zoneSort, "now", L.COL_NOW), Head(zoneSort, "later", L.COL_LATER) }, zoneW, 6, Look.HEAD)
+			{ "", WHITE } }, zoneW, 6, "GameFontNormal")
+		-- words over the table, not in it: lines there hung in the air (user, 2026-12-30)
+		for _, div in ipairs(list.head.divs) do div:Hide() end
 		-- as high as its rows, the bar only when they don't fit
 		local above = LIST_TOP + ZONE_H
 		local fits = above + y + SIDE <= room
@@ -1512,8 +1517,7 @@ do
 		list.rows = rows
 		list.head:SetPoint("TOPLEFT", SIDE, -LIST_TOP)
 		list.head:EnableMouse(false)
-		Heads(list.head, zoneSort, { { "name", L.COL_ZONE, L.COL_TIP_ZONE }, { "levels", L.COL_LEVEL, L.COL_TIP_LEVEL },
-			{ "now", L.COL_NOW, L.COL_TIP_NOW, true }, { "later", L.COL_LATER, L.COL_TIP_LATER, true } })
+		Heads(list.head, zoneSort, { { "name", L.COL_ZONE, L.COL_TIP_ZONE }, { "levels", L.COL_LEVEL, L.COL_TIP_LEVEL } })
 		Heads(list.recHead, recSort, { { "name", L.RCOL_RECIPE }, { "prof", L.RCOL_PROF },
 			{ "skill", L.RCOL_SKILL, L.RCOL_TIP_SKILL }, { "cost", L.RCOL_COST } })
 		ProfArrow(list.recHead.hits[2])
@@ -1550,7 +1554,8 @@ do
 	local function PlaceNpcTab()
 		local coin = _G.RecipeAssistantMapTab
 		if not (npcTab and coin) then return end
-		if not coin:IsShown() then pcall(RecipeAssistant_PlaceMapTab) end
+		-- its strata too, both tabs'
+		if not coin:IsShown() or npcTab.raOutside == nil then pcall(RecipeAssistant_PlaceMapTab) end
 		npcTab:ClearAllPoints()
 		npcTab:SetPoint("TOP", coin, "TOP", 0, coin:IsShown() and -TAB_STEP or 0)
 	end
@@ -1790,6 +1795,22 @@ end
 local PlaceTab
 function PlaceTab()
 	if not tabButton then return end
+	-- Outside the map in its own strata, so a window over the map covers the tabs
+	-- too (user, 2026-12-30: they lay over the Dungeon Journal); on a map filling
+	-- the screen over it. As Quest Assistant's.
+	do
+		local f = WorldMapFrame.BorderFrame or WorldMapFrame
+		local right = f:GetRight()
+		local outside = right ~= nil
+			and right + 40 <= UIParent:GetRight() * UIParent:GetEffectiveScale() / f:GetEffectiveScale()
+		for _, t in pairs({ tabButton, _G.RecipeAssistantMapNpcTab }) do
+			if t.raOutside ~= outside then
+				t.raOutside = outside
+				t:SetFrameStrata(outside and f:GetFrameStrata() or "FULLSCREEN_DIALOG")
+				t:SetFrameLevel(50)
+			end
+		end
+	end
 	-- Quest Assistant's two tabs are the ones that show on this client: the
 	-- third in their row, as they stand (outside the map's right edge, or in
 	-- it on a map filling the screen)

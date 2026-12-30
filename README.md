@@ -128,8 +128,8 @@ you gather it, which mobs drop it?
 **How it's solved** (needs Questie): the item's tooltip gets a line or two
 on where it comes from. If it's sold, the nearest vendor who always has it.
 If not, where it's gathered, who drops it, or the quest that gives it.
-If a profession makes it: which one, the skill it needs, and its reagents, how
-many of each and what one costs (the prices need Auctionator).
+If a profession makes it: which one and the skill it needs; a Ctrl-click shows
+its reagents, how many of each and what one costs (the prices need Auctionator).
 Hover a mob and what it drops is at the bottom of its tooltip: the
 profession drops, and under them its other drops.
 A gem's tooltip has its chance from that vein.
@@ -312,7 +312,7 @@ The recipe and vendor database is from **[What's Training?](https://www.cursefor
 keeps its own copy in `Data/` and does not need What's Training? installed.
 
 The levels of the zones Forever added (Hyjal, Zephras Isle, Riverglades,
-Shen'dralas) and the fish each zone's waters give (`Data/FishZones.lua`) and the skill each herb and ore needs
+Shen'dralas) and the fish each zone's waters give and the skill they take (`Data/FishZones.lua`) and the skill each herb and ore needs
 (`Data/NodeSkill.lua`) are from **[Zone Info: Forever](https://www.curseforge.com/wow/addons/zone-info-forever)** by **Vaniron**.
 Thank you! Professions Assistant keeps its own copy and does not need Zone Info:
 Forever installed.

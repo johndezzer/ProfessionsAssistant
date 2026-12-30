@@ -34,6 +34,8 @@ local T = {
 	NEEDS = "Needs %s",            -- a vein or an herb you can't gather: Mining 230
 	HOLD_ALT = "Hold Alt: where to get it",
 	CTRL = "Ctrl-click: its recipes",
+	CTRL_MADE = "Ctrl-click: how it's made",
+	CTRL_BOTH = "Ctrl-click: how it's made, its recipes",
 	READING = "Used in: still reading the recipes",
 	DROP = "Drop",
 	FISH_IN = "%s: caught in %s",
@@ -621,6 +623,7 @@ function R.Sources(item)
 				and (pts[1] and Nearest(pts, pInst, pa, pb) or ZonePlace(map, pInst, pa, pb))
 			if place then
 				rows[#rows + 1] = { name = RA.ZoneName(map) or tostring(map), place = place, spawns = pts,
+					skill = ns.FishSkill and ns.FishSkill[map],
 					pools = pts[1] and #pts or nil }
 			end
 		end
@@ -785,7 +788,11 @@ local HEADS = {
 	vendor = { { "name", "Vendor" }, { "zone", "Zone" }, { "dist", "Dist" } },
 	gather = { { "name", "Node" }, { "rate", "%" }, { "zone", "Zone" }, { "dist", "Dist" } },
 	drop = { { "name", "Drop" }, { "levels", "Lvl" }, { "rate", "%" }, { "zone", "Zone" }, { "dist", "Dist" } },
-	fish = { { "name", "Zone" }, { "pools", "Spots" }, { "dist", "Dist" } },
+	-- the skill its waters take: the nearest may be too hard yet (user, 2026-12-30)
+	-- "Caught in", not "Zone": no drop's table (user, 2026-12-30)
+	fish = { { "name", "Caught in" }, { "skill", "Level" }, { "pools", "Spots" }, { "dist", "Dist" } },
+	made = { { "name", "Made by" }, { "level", "Level" } },
+	caught = { { "name", "Caught by" }, { "level", "Level" } },
 	used = { { "name", "Used in" }, { "recipes", "Recipes" }, { "range", "Level" } },
 }
 
@@ -803,7 +810,8 @@ end
 local function Cells(s, row)
 	return { name = row.name or "?", levels = row.levels or "", rate = row.rate and R.Percent(row.rate) or "",
 		zone = row.place and RA.ZoneName(row.place[1]) or "", dist = Far(row.place),
-		pools = row.pools and tostring(row.pools) or "" }
+		pools = row.pools and tostring(row.pools) or "",
+		skill = row.skill and RA.LevelText(356, row.skill) or "" }
 end
 
 -- { title, heads = { {key, word} }, rows = { {key = text} } } for a source
@@ -851,15 +859,17 @@ local function MadeBy(item)
 	end
 	local e = madeBy[item]
 	if not e then return nil end
-	-- reagents only, not every potion and boot (what the game calls one too)
+	-- cooked food too (user, 2026-12-30)
+	if e.prof == 185 then return e end
+	-- else reagents only, not every potion and boot (what the game calls one too)
 	local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 	return (IsReagentClass(item) or info and select(17, info(item))) and e or nil
 end
 
 -- How it is made (user, 2026-12-26: "which profession, what skill, which
 -- reagents, how many of each and their price"): one's price, as the
--- profession window has it (ReagentCost.lua). Not in the tooltip any more but
--- in the window of a Ctrl-click (user, 2026-12-28).
+-- profession window has it (ReagentCost.lua). In the window of a Ctrl-click
+-- (user, 2026-12-28); the tooltip has only who makes it (MadeTable).
 function R.HowMade(item)
 	local e = MadeBy(item)
 	if not e then return end
@@ -870,15 +880,38 @@ function R.HowMade(item)
 	return { prof = e.prof, skill = e.skill, spell = e.spell, reagents = list }
 end
 
+-- A profession's icon and name: yours white, another grey.
+local function ProfCell(prof, mine)
+	local icon, name = RA.ProfessionIcon(prof), RA.ProfessionName(prof)
+	return (icon and "|T" .. icon .. ":14|t " or "") .. (mine and name or GREY .. name .. "|r")
+end
+-- Which profession makes it and from what skill, red till yours is there
+-- (user, 2026-12-30: over "Used in").
+local function MadeTable(e)
+	return { heads = HEADS.made, rows = { { name = ProfCell(e.prof, RA.Skills()[e.prof] ~= nil),
+		level = RA.LevelText(e.prof, math.max(e.skill or 1, 1)) } } }
+end
+
+-- A fish: caught by Fishing, as "Made by" (user, 2026-12-30: for every fish),
+-- from the skill the easiest of its waters take. Not a local: 200 of them.
+function R.CaughtTable(item)
+	local zones, lo = FishZones(item), nil
+	if not zones then return end
+	for _, map in ipairs(zones) do
+		local need = not TheirCity(map) and ns.FishSkill and ns.FishSkill[map]
+		if need and (not lo or need < lo) then lo = need end
+	end
+	return { heads = HEADS.caught, rows = { { name = ProfCell(356, RA.Skills()[356] ~= nil),
+		level = lo and RA.LevelText(356, lo) or "" } } }
+end
+
 -- What it goes into, a profession a row (user, 2026-12-28): how many recipes,
 -- from which skill to which. Yours first and white, the others grey.
 local function UsedTable(used)
 	local rows = {}
 	for i, g in ipairs(used) do
-		local icon = RA.ProfessionIcon(g.prof)
-		local name = RA.ProfessionName(g.prof)
 		-- no line of its own between yours and the others (user, 2026-12-28)
-		rows[i] = { name = (icon and "|T" .. icon .. ":14|t " or "") .. (g.mine and name or GREY .. name .. "|r"),
+		rows[i] = { name = ProfCell(g.prof, g.mine),
 			recipes = tostring(#g.recipes), range = R.Range(g) }
 	end
 	return { heads = HEADS.used, rows = rows }
@@ -1346,13 +1379,131 @@ end
 -- Place, from line `first`: each column as wide as what is in it, no more,
 -- also in a wider tooltip (user, 2026-12-25: no empty room in the columns).
 -- wide: tables one under another all as wide as the widest (user, 2026-12-28:
--- neat), the names take the room.
+-- neat), the names take the room. An item's tables: R.Align first.
+-- Equal shares of `wide`; what needs more than its share has what it needs, the
+-- others share the rest. The same as in the small table of prices
+-- (AssistantTipTable), so that their lines stand under each other.
+-- Not a local: the file is at the 200 of them Lua allows.
+function R.Share(needs, wide)
+	local out, left, n, each = {}, wide, #needs, 0
+	repeat
+		local again = false
+		each = math.floor(left / math.max(n, 1))
+		for i, w in ipairs(needs) do
+			if not out[i] and w > each then out[i], left, n, again = w, left - w, n - 1, true end
+		end
+	until not again
+	local last = #needs   -- the odd pixels
+	for i in ipairs(needs) do
+		if not out[i] then out[i], left, last = each, left - each, i end
+	end
+	out[last] = out[last] + left
+	return out
+end
+-- An item's tables stand on the same two upright lines (user, 2026-12-30: "how
+-- to even these columns"): room for the widest first column, the widest last one
+-- and the widest middle; with two columns the first one reaches over it.
+-- Measured before (Measure).
+-- Returns { first, middle, last } they need, nil middle when all have two
+-- columns at most; pair: what the first of two needs; the whole width; and by
+-- how many columns a table has what each of them needs (the widest such table's).
+function R.Lines(tables)
+	local by, most = {}, 0
+	for _, t in ipairs(tables) do
+		local n = #t.heads
+		by[n], most = by[n] or {}, math.max(most, n)
+		for ci, w in ipairs(t.widths) do by[n][ci] = math.max(by[n][ci] or 0, w + GAP) end
+	end
+	local f, m, l, pair, one = 0, nil, 0, 0, 0
+	for n, w in pairs(by) do
+		if n == 1 then
+			one = w[1]
+		else
+			l = math.max(l, w[n])
+			if n == 2 then pair = w[1]
+			else
+				local mid = 0
+				for ci = 2, n - 1 do mid = mid + w[ci] end
+				f, m = math.max(f, w[1]), math.max(m or 0, mid)
+			end
+		end
+	end
+	if not m then f = pair end
+	return { f, m or l, m and l }, pair, math.max(f + (m or 0) + l, pair + l, one), by, most
+end
+-- The lines are those of the table with the most columns; one with fewer stands
+-- on some of them: on the first, then where its columns come out most even
+-- (user, 2026-12-30: Level at the far edge, an empty place before it).
+-- from: a line of the long one's; the columns' ends chosen, nil: none fit.
+function R.OnLines(ends, needs, from)
+	local best, least
+	local k = #needs
+	local function Try(col, line, at, sum, picked)
+		if col == k then
+			local w = ends[#ends] - at
+			if w < needs[col] then return end
+			sum = sum + w * w
+			if not least or sum < least then
+				best, least = { unpack(picked) }, sum
+				best[k] = ends[#ends]
+			end
+			return
+		end
+		for e = line, #ends - (k - col) do
+			local w = ends[e] - at
+			if w >= needs[col] then
+				picked[col] = ends[e]
+				Try(col + 1, e + 1, ends[e], sum + w * w, picked)
+			end
+			if col == 1 and from then break end   -- the first line is the same in all
+		end
+		picked[col] = nil
+	end
+	Try(1, 1, 0, 0, {})
+	return best
+end
+function R.Align(tables, wide)
+	local needs, pair, _, by, most = R.Lines(tables)
+	local at = R.Share(needs, wide)
+	if needs[3] and at[1] + at[2] < pair then   -- the first of two is wider than both
+		at = R.Share({ needs[1], needs[2] }, pair)
+		at[3] = wide - pair
+	end
+	-- on the first line and the last one, the middle shared out
+	local function Plain(n)
+		if n == 1 then return { wide } end
+		if n == 2 then return { wide - at[#at], wide } end
+		local mids, x = {}, at[1]
+		for ci = 2, n - 1 do mids[ci - 1] = by[n][ci] end
+		local ends = { x }
+		for i, w in ipairs(R.Share(mids, at[2])) do x = x + w ends[i + 1] = x end
+		ends[n] = wide
+		return ends
+	end
+	local ends = { [most] = Plain(most) }
+	for n = most - 1, 1, -1 do
+		if by[n] and n > 2 then
+			ends[n] = R.OnLines(ends[most], by[n], true) or Plain(n)
+		elseif by[n] and n == 2 then
+			-- on a line of the three columns' if there are such, the evenest too (user,
+			-- 2026-12-30: under Used in's Level it left "Caught by" half empty)
+			ends[2] = ends[3] and R.OnLines(ends[3], by[2]) or R.OnLines(ends[most], by[2]) or Plain(2)
+		elseif by[n] then ends[n] = Plain(n) end
+	end
+	for _, t in ipairs(tables) do
+		local x = 0
+		for ci, e in ipairs(ends[#t.heads]) do t.widths[ci], x = e - x - GAP, e end
+		t.need = wide
+	end
+end
 local function Place(tip, t, first, offset, wide)
 	local name = tip:GetName()
 	offset = offset or 0
 	local lines, made, widths = t.lines, t.made, t.widths
 	local n = #t.heads
-	if wide and wide > t.need then widths[1] = widths[1] + wide - t.need end
+	if wide and wide > t.need then
+		widths[1] = widths[1] + wide - t.need
+	end
 	local x, total, room = {}, 0, {}   -- room: of a column's sums of money
 	for ci = 1, n do
 		room[ci] = R.SumRoom(Under(t, ci, {}))
@@ -1536,10 +1687,16 @@ local function MobsOn()
 end
 
 function R.OnTooltipItem(tip, item)
-	if not (item and Relevant(tip, item)) then return end
-	local sources = Cached(item)
+	if not item then return end
+	local made = MadeBy(item)
+	-- food that goes into nothing: only who cooks it, not where to buy it
+	local relevant = Relevant(tip, item)
+	if not (relevant or made and made.prof == 185) then return end
+	local sources = relevant and Cached(item) or {}
 	local used = sources.used
-	local recipes = used or MadeBy(item)
+	local recipes = used or made
+	-- what the window of a Ctrl-click has for this one (user, 2026-12-30)
+	local ctrl = made and (used and T.CTRL_BOTH or T.CTRL_MADE) or T.CTRL
 	if not (sources[1] or sources.limited or recipes) then return end
 	if not tip:GetName() then return end
 	if recipes and tip == GameTooltip then usedItem = item end
@@ -1551,7 +1708,7 @@ function R.OnTooltipItem(tip, item)
 	-- without Alt only how to see them (user, 2026-12-13: "you can't guess
 	-- Alt")
 	if not (AltOnly() or Always(tip)) then
-		Hint(recipes and T.HOLD_ALT .. "    " .. T.CTRL or T.HOLD_ALT)
+		Hint(recipes and T.HOLD_ALT .. "    " .. ctrl or T.HOLD_ALT)
 		tip:Show()
 		return
 	end
@@ -1575,13 +1732,17 @@ function R.OnTooltipItem(tip, item)
 		Gap()
 		tables[#tables + 1] = t
 	end
-	-- where it goes first, where it comes from under that; what a click does
+	-- who makes it, where it goes, where it comes from under that; what a click does
 	-- right under the table it is about (user, 2026-12-28)
 	local from = sources[1] or sources.limited
 	local reading = sources.reading and not used and IsReagentClass(item)
+	if made then Add(MadeTable(made)) end
 	if used then Add(UsedTable(used)) elseif reading then tip:AddLine(GREY .. T.READING .. "|r", 1, 1, 1) end
-	if recipes then Hint(T.CTRL) end
+	if recipes then Hint(ctrl) end
 	if (recipes or reading) and from then Gap() end
+	-- who catches it, right over where (user, 2026-12-30: down there, not on top)
+	local caught = R.CaughtTable(item)
+	if caught then Add(caught) end
 	local place = sources[1] and sources[1].place
 	for i, s in ipairs(sources) do
 		if shown < 2 then
@@ -1610,7 +1771,8 @@ function R.OnTooltipItem(tip, item)
 	-- all as wide as the widest, the small one of prices too
 	local prices = AssistantTipTable and AssistantTipTable.Fit and AssistantTipTable
 	local need = 0
-	for _, t in ipairs(tables) do need = math.max(need, Measure(tip, t)) end
+	for _, t in ipairs(tables) do Measure(tip, t) end
+	if tables[1] then need = select(3, R.Lines(tables)) end
 	if need > 0 and prices then need = math.max(need, prices.Width(tip)) end
 	local left = _G[tip:GetName() .. "TextLeft1"]
 	local inset = left and left:GetLeft() and tip:GetLeft() and (left:GetLeft() - tip:GetLeft()) or 10
@@ -1624,6 +1786,7 @@ function R.OnTooltipItem(tip, item)
 		Opaque(tip)
 		-- its frame on the line the text above starts from
 		-- (user, 2026-12-13: "the same indent as the text above")
+		R.Align(tables, need)
 		for _, t in ipairs(tables) do Place(tip, t, t.first, PADX, need) end
 	end
 end

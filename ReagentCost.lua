@@ -2259,6 +2259,62 @@ local function Drag(frame)
 	Apply()
 end
 
+-- Over the world map while both are open (user, 2026-12-30: the quest log showed
+-- through the window). The game keeps the map's border and quest log in HIGH, one
+-- strata over its windows (MEDIUM), so this one lay over the map but under the log.
+-- All of it goes to HIGH then, in front there, and back when either shuts.
+local function OverMap(frame)
+	local UNDER = { BACKGROUND = true, LOW = true, MEDIUM = true }
+	local was   -- each frame's own strata, while the window is up there
+	local function Each(f, fn)
+		if f.IsForbidden and f:IsForbidden() then return end
+		fn(f)
+		for _, c in ipairs({ f:GetChildren() }) do Each(c, fn) end
+	end
+	local function Put(f, strata)
+		if f:GetFrameStrata() ~= strata then f:SetFrameStrata(strata) end
+	end
+	local function Fit()
+		if InCombatLockdown() then return end   -- after the fight
+		local both = frame:IsShown() and WorldMapFrame:IsShown()
+		if both and not was then
+			if not UNDER[frame:GetFrameStrata()] then return end
+			-- all read first: a child may follow its parent's new strata
+			local own = {}
+			Each(frame, function(f) own[f] = f:GetFrameStrata() end)
+			was = own
+			Each(frame, function(f) Put(f, UNDER[own[f]] and "HIGH" or own[f]) end)
+			frame:Raise()
+		elseif was and not both then
+			local own = was
+			was = nil
+			-- made meanwhile (rows of the list): as the window
+			Each(frame, function(f) Put(f, own[f] or own[frame]) end)
+		end
+	end
+	local function Soon()
+		C_Timer.After(0, function() xpcall(Fit, geterrorhandler()) end)
+	end
+	for _, f in ipairs({ frame, WorldMapFrame }) do
+		f:HookScript("OnShow", Soon)
+		f:HookScript("OnHide", Soon)
+	end
+	local fight = CreateFrame("Frame")
+	fight:RegisterEvent("PLAYER_REGEN_ENABLED")
+	fight:SetScript("OnEvent", Soon)
+	-- the choice of an item for a slot: the game puts it in HIGH, over the window
+	if OpenProfessionsItemFlyout then
+		hooksecurefunc("OpenProfessionsItemFlyout", function(at, owner)
+			if not (was and owner) then return end
+			for _, c in ipairs({ owner:GetChildren() }) do
+				local _, to = c:GetPoint(1)
+				if to == at and c:IsShown() and c:GetFrameStrata() == "HIGH" then c:SetFrameStrata("DIALOG") end
+			end
+		end)
+	end
+	Soon()
+end
+
 local function Skin()
 	local frame = ProfessionsFrame
 	local page = frame and frame.CraftingPage
@@ -2269,6 +2325,7 @@ local function Skin()
 	end
 	Piece(SkinWindow, frame, page)
 	Piece(Drag, frame)
+	if WorldMapFrame then Piece(OverMap, frame) end
 	Piece(SkinBar, page.RankBar)
 	Piece(SkinTabs, frame)
 	-- the others make theirs as the window opens
