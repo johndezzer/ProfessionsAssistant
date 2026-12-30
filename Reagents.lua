@@ -921,7 +921,9 @@ end
 -- hides or is cleared.
 local GAP = 10   -- between columns: twice PADX, the same room in each
 local function Unwide(tip)
-	if tip.raWide and tip.SetMinimumWidth then tip:SetMinimumWidth(0) end
+	-- what the number by the item's name takes stays (Bag Assistant)
+	local least = AssistantTipTable and AssistantTipTable.Least and AssistantTipTable.Least(tip) or 0
+	if tip.raWide and tip.SetMinimumWidth then tip:SetMinimumWidth(least > 0 and least + 20 or 0) end
 	tip.raWide = nil
 	if tip.raBg and tip.raBg:IsShown() then
 		tip.raBg:Hide()
@@ -1404,7 +1406,7 @@ end
 -- to even these columns"): room for the widest first column, the widest last one
 -- and the widest middle; with two columns the first one reaches over it.
 -- Measured before (Measure).
--- Returns { first, middle, last } they need, nil middle when all have two
+-- Returns { first, middle, last } they need, { first, last } when all have two
 -- columns at most; pair: what the first of two needs; the whole width; and by
 -- how many columns a table has what each of them needs (the widest such table's).
 function R.Lines(tables)
@@ -1463,12 +1465,12 @@ function R.OnLines(ends, needs, from)
 	return best
 end
 function R.Align(tables, wide)
-	local needs, pair, _, by, most = R.Lines(tables)
-	local at = R.Share(needs, wide)
-	if needs[3] and at[1] + at[2] < pair then   -- the first of two is wider than both
-		at = R.Share({ needs[1], needs[2] }, pair)
-		at[3] = wide - pair
-	end
+	local needs, _, _, by, most = R.Lines(tables)
+	-- each column as wide as what is in it, the room left over all in the first
+	-- one, by the names (user, 2026-12-30, by a drawing: no empty room in Recipes
+	-- and Level); so the first of two columns has its room too
+	local at = { wide, needs[2], needs[3] }
+	for i = 2, #needs do at[1] = at[1] - needs[i] end
 	-- on the first line and the last one, the middle shared out
 	local function Plain(n)
 		if n == 1 then return { wide } end
@@ -1772,13 +1774,26 @@ function R.OnTooltipItem(tip, item)
 	local prices = AssistantTipTable and AssistantTipTable.Fit and AssistantTipTable
 	local need = 0
 	for _, t in ipairs(tables) do Measure(tip, t) end
-	if tables[1] then need = select(3, R.Lines(tables)) end
-	if need > 0 and prices then need = math.max(need, prices.Width(tip)) end
+	-- the prices' columns stand on the same lines as those of the tables under
+	-- them (user, 2026-12-30, by a drawing)
+	local all, own = { unpack(tables) }, nil
+	local columns = tables[1] and prices and prices.Needs and prices.Needs(tip)
+	if columns then
+		own = { heads = columns, widths = {} }
+		for i, w in ipairs(columns) do own.widths[i] = w - GAP end
+		all[#all + 1] = own
+	end
+	if tables[1] then need = select(3, R.Lines(all)) end
+	if need > 0 and prices then need = math.max(need, prices.Width(tip), prices.Least and prices.Least(tip) or 0) end
+	if need > 0 then R.Align(all, need) end
+	if own then
+		for i, w in ipairs(own.widths) do own.widths[i] = w + GAP end
+	end
 	local left = _G[tip:GetName() .. "TextLeft1"]
 	local inset = left and left:GetLeft() and tip:GetLeft() and (left:GetLeft() - tip:GetLeft()) or 10
 	-- wide enough for the table, also when another addon adds a line later
 	if need > 0 then
-		if prices then prices.Fit(tip, need) end
+		if prices then prices.Fit(tip, need, own and own.widths) end
 		Widen(tip, need, inset)
 	end
 	if #tables > 0 then
@@ -1786,7 +1801,6 @@ function R.OnTooltipItem(tip, item)
 		Opaque(tip)
 		-- its frame on the line the text above starts from
 		-- (user, 2026-12-13: "the same indent as the text above")
-		R.Align(tables, need)
 		for _, t in ipairs(tables) do Place(tip, t, t.first, PADX, need) end
 	end
 end
