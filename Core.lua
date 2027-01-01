@@ -1573,6 +1573,24 @@ end
 -- 2026-12-13: Forever has no LEARNED_SPELL_IN_TAB, and its error stopped the
 -- whole file, so no settings, no minimap button, no Options page).
 local ev = CreateFrame("Frame")
+-- The skills' events come several at once: looked at once for all of them.
+local skillsDue
+local function SkillsSoon(event)
+	if skillsDue then
+		skillsDue.scan = skillsDue.scan or event == "SKILL_LINES_CHANGED"
+		return
+	end
+	skillsDue = { scan = event == "SKILL_LINES_CHANGED" }
+	C_Timer.After(0.2, function()
+		local scan = skillsDue.scan
+		skillsDue = nil
+		if scan then ScanSkills() end
+		local sig = Signature()
+		if sig == lastSig then return end
+		lastSig = sig
+		Changed(event)
+	end)
+end
 local EVENTS = {
 	"ADDON_LOADED", "PLAYER_LOGIN", "SKILL_LINES_CHANGED", "ZONE_CHANGED_NEW_AREA",
 	"NEW_RECIPE_LEARNED", "LEARNED_SPELL_IN_SKILL_LINE", "SPELLS_CHANGED",
@@ -1620,10 +1638,11 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 		if not asked[arg1] then return end
 		asked[arg1] = nil
 	end
-	if event == "SKILL_LINES_CHANGED" then
-		if muted then return end
-		ScanSkills()
-	elseif event == "PLAYER_LOGIN" then
+	if SAME_UNLESS_CHANGED[event] then
+		if not (event == "SKILL_LINES_CHANGED" and muted) then SkillsSoon(event) end
+		return
+	end
+	if event == "PLAYER_LOGIN" then
 		ScanSkills()
 		-- your professions' items asked for once, a few at a time, so their
 		-- names, levels and prices are there when the window opens
@@ -1644,11 +1663,7 @@ ev:SetScript("OnEvent", function(self, event, arg1)
 			if at <= #ids then C_Timer.After(0.2, Batch) end
 		end
 		if ids[1] then C_Timer.After(2, Batch) end
-	end
-	if SAME_UNLESS_CHANGED[event] or event == "PLAYER_LOGIN" then
-		local sig = Signature()
-		if event ~= "PLAYER_LOGIN" and sig == lastSig then return end
-		lastSig = sig
+		lastSig = Signature()
 	end
 	Changed(event)
 end)

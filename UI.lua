@@ -3222,9 +3222,10 @@ function UI.IsShown() return main and main:IsShown() or false end
 -- The key binding (Bindings.xml) calls this.
 function RecipeAssistant_Toggle() UI.Toggle() end
 
--- Auction House Assistant has new prices.
-function RecipeAssistant_PricesChanged()
-	UI.Remeasure()
+-- Auction House Assistant has new prices. more: others are still coming, the
+-- widths are measured with the last of them (a wider table still grows).
+function RecipeAssistant_PricesChanged(more)
+	if not more then UI.Remeasure() end
 	UI.Refresh()
 	if ns.SaleAgain then ns.SaleAgain() end
 end
